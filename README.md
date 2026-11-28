@@ -171,7 +171,10 @@ No `npm install` step is required because the application has **zero external np
    ```bash
    copy .env.example .env
    ```
-3. Set `SUPPORT_AGENT_PASSWORD` in `.env` (for example, any local demo passphrase you choose).
+3. Set `SUPPORT_AGENT_PASSWORD` in `.env` (demo password: `Manas@Support2026!`):
+   ```env
+   SUPPORT_AGENT_PASSWORD=Manas@Support2026!
+   ```
 
 ---
 
@@ -205,7 +208,7 @@ The server listens on **`http://localhost:3000`**. Press **`Ctrl + C`** in the t
 1. Open **`http://localhost:3000`** in Chrome or Edge.
 2. **To log in as the Support Engineer:**
    - Enter Username **`manas.k`**
-   - Enter the password you configured in your local `.env` (`SUPPORT_AGENT_PASSWORD`)
+   - Enter Password **`Manas@Support2026!`** (matching `SUPPORT_AGENT_PASSWORD` in your local `.env`)
    - Click **Sign In as Support Engineer** to access all queues, ticket resolution/reopen controls, Operations Console, Security Events, Audit History, and Evaluation runner.
 3. **To test as an ordinary Employee:**
    - Choose an employee (`amit.s`, `neha.r`, `rahul.m`, `sana.k`, `vikram.p`, `divya.n`, or `arjun.t`) under **Employee Portal Sign In** and click **Sign In to Employee Portal**. Employees can submit issues and view their own tickets (read-only), and cannot perform Support Engineer actions.
