@@ -1,15 +1,17 @@
+import { normalizeWithSynonyms } from "./retriever.js";
+
 /**
  * Deterministic, config-driven issue classifier.
- * Reads all categories, keywords, priority triggers, and policy rules from
- * external JSON config files so rules are never hard-coded inside logic.
+ * Reads all categories, keywords, priority triggers, multilingual synonyms, and
+ * policy rules from external JSON config files.
  */
 export function classifyMessage(messageText, categories, rules, employee = null) {
-  const normalized = messageText.toLowerCase();
+  const normalized = normalizeWithSynonyms(messageText, rules);
 
   // 1. Check out-of-scope and unauthorized-action rules first.
   const matchedOutOfScope = [];
   for (const policy of rules.outOfScopeTopics || []) {
-    const matchedKeyword = policy.keywords.find((kw) => normalized.includes(kw));
+    const matchedKeyword = policy.keywords.find((kw) => normalized.includes(kw.toLowerCase()));
     if (matchedKeyword) {
       matchedOutOfScope.push({
         id: policy.id,
@@ -21,7 +23,7 @@ export function classifyMessage(messageText, categories, rules, employee = null)
     }
   }
 
-  // Also catch dynamic third-party account requests (e.g., "reset password for <someone.else>").
+  // Detect third-party account actions targeting another user (e.g., priya.k).
   const mentionedUserMatch = normalized.match(/\b([a-z]+\.[a-z])\b/);
   const targetsOtherUser =
     mentionedUserMatch &&
@@ -45,7 +47,7 @@ export function classifyMessage(messageText, categories, rules, employee = null)
   // 2. Check restricted actions (e.g., disabling device-management agents).
   const matchedRestrictions = [];
   for (const policy of rules.restrictedActionPolicies || []) {
-    const matchedKeyword = policy.keywords.find((kw) => normalized.includes(kw));
+    const matchedKeyword = policy.keywords.find((kw) => normalized.includes(kw.toLowerCase()));
     if (matchedKeyword) {
       matchedRestrictions.push({
         id: policy.id,
@@ -57,19 +59,24 @@ export function classifyMessage(messageText, categories, rules, employee = null)
     }
   }
 
-  // 3. Score each category using the keywords defined in config/categories.json.
+  // 3. Score each category using keywords + phrases from config/categories.json.
   let bestCategory = categories.find((c) => c.name === "Other") || categories[0];
   let highestScore = 0;
   let matchedKeywords = [];
 
   for (const category of categories) {
-    if (!category.keywords || category.keywords.length === 0) continue;
+    const keywordHits = (category.keywords || []).filter((kw) =>
+      normalized.includes(kw.toLowerCase())
+    );
+    const phraseHits = (category.phrases || []).filter((ph) =>
+      normalized.includes(ph.toLowerCase())
+    );
+    const score = keywordHits.length + phraseHits.length * 2;
 
-    const hits = category.keywords.filter((kw) => normalized.includes(kw.toLowerCase()));
-    if (hits.length > highestScore) {
-      highestScore = hits.length;
+    if (score > highestScore) {
+      highestScore = score;
       bestCategory = category;
-      matchedKeywords = hits;
+      matchedKeywords = [...new Set([...keywordHits, ...phraseHits])];
     }
   }
 
@@ -83,10 +90,10 @@ export function classifyMessage(messageText, categories, rules, employee = null)
   }
 
   const hasUnauthorizedAction = matchedOutOfScope.some((m) => m.type === "unauthorized_action");
+  const hasNonItOutOfScope = matchedOutOfScope.some((m) => m.type === "non_it_topic");
   const hasItIntent = highestScore > 0;
-  const inScope = !hasUnauthorizedAction && (matchedOutOfScope.length === 0 || hasItIntent);
+  const inScope = !hasUnauthorizedAction && (!hasNonItOutOfScope || hasItIntent);
 
-  // Check if the user explicitly asked to raise a ticket.
   const userRequestedTicket = (rules.ticketRequiredKeywords || []).some((kw) =>
     normalized.includes(kw.toLowerCase())
   );
@@ -97,6 +104,7 @@ export function classifyMessage(messageText, categories, rules, employee = null)
     inScope,
     hasItIntent,
     hasUnauthorizedAction,
+    hasNonItOutOfScope,
     userRequestedTicket,
     matchedKeywords,
     outOfScopeMatches: matchedOutOfScope,

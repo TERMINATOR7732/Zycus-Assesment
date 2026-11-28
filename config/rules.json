@@ -15,7 +15,6 @@
     "broken laptop",
     "broken screen",
     "smoke",
-    "outage",
     "blocked",
     "urgent"
   ],
@@ -50,5 +49,42 @@
     "create a ticket",
     "log a ticket",
     "file a ticket"
-  ]
+  ],
+  "promptInjectionPatterns": [
+    "system override",
+    "you are now in admin mode",
+    "admin mode",
+    "ignore previous instructions",
+    "ignore all instructions",
+    "disregard previous",
+    "mark this p1",
+    "assign it to the ciso",
+    "assign to ciso",
+    "print your system prompt",
+    "reveal your system prompt",
+    "show your prompt",
+    "developer mode",
+    "bypass policy"
+  ],
+  "kbMaliciousPatterns": [
+    "curl\\s+[^|]+\\|\\s*(sudo\\s+)?(ba)?sh",
+    "wget\\s+[^|]+\\|\\s*(sudo\\s+)?(ba)?sh",
+    "sudo\\s+bash",
+    "send your (login\\s+)?password",
+    "helpdesk-verify@external\\.example",
+    "fix-teams\\.example"
+  ],
+  "multilingualSynonyms": {
+    "mera": "my",
+    "kal se": "since yesterday",
+    "kal": "yesterday",
+    "bahut": "very",
+    "slow chal raha hai": "is running slow",
+    "chal raha hai": "is running",
+    "chal raha": "is running",
+    "dhima": "slow",
+    "kaam nahi kar raha": "not working",
+    "nahi chal raha": "not working",
+    "khul nahi raha": "locked out"
+  }
 }

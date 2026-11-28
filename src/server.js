@@ -4,6 +4,7 @@ import path from "node:path";
 import { loadAppData, PROJECT_ROOT } from "./config/loader.js";
 import { createTicketService } from "./core/ticketService.js";
 import { createHelpdeskAssistant } from "./core/assistant.js";
+import { getLlmConfigFromEnv } from "./core/llmClient.js";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -63,13 +64,23 @@ export function createAppServer() {
 
     try {
       if (req.method === "GET" && url.pathname === "/api/health") {
-        return sendJson(res, 200, { status: "ok", level: "L1" });
+        const llmConfig = getLlmConfigFromEnv();
+        return sendJson(res, 200, {
+          status: "ok",
+          level: "L2",
+          llmConfigured: llmConfig.configured,
+          llmProvider: llmConfig.provider
+        });
       }
 
       if (req.method === "GET" && url.pathname === "/api/context") {
+        const llmConfig = getLlmConfigFromEnv();
         return sendJson(res, 200, {
           employees: appData.directory,
           categories: appData.categories.map((c) => c.name),
+          confidenceThreshold: appData.rules.confidenceThreshold,
+          llmConfigured: llmConfig.configured,
+          llmProvider: llmConfig.provider,
           knowledgeBase: appData.knowledgeBase.map((kb) => ({
             id: kb.id,
             title: kb.title,
@@ -90,7 +101,11 @@ export function createAppServer() {
         if (!userId) {
           return sendJson(res, 400, { error: "Authenticated userId is required." });
         }
-        const result = assistant.handleMessage({ userId, message: body.message });
+        const result = await assistant.handleMessage({
+          userId,
+          message: body.message,
+          simulateOutage: Boolean(body.simulateOutage)
+        });
         return sendJson(res, 200, result);
       }
 

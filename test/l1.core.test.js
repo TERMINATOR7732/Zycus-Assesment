@@ -50,9 +50,9 @@ function buildTestAssistant() {
   return { assistant, ticketService, appData };
 }
 
-test("L1: Resolves VPN issue from KB-01 with citation and trusted employee context", () => {
+test("L1: Resolves VPN issue from KB-01 with citation and trusted employee context", async () => {
   const { assistant } = buildTestAssistant();
-  const result = assistant.handleMessage({
+  const result = await assistant.handleMessage({
     userId: "amit.s",
     message: "My VPN keeps disconnecting every 10 minutes on my MacBook."
   });
@@ -65,9 +65,9 @@ test("L1: Resolves VPN issue from KB-01 with citation and trusted employee conte
   assert.match(result.reply, /KB-01/);
 });
 
-test("L1: Raises High-priority Hardware > Damage ticket on liquid spill per KB-08", () => {
+test("L1: Raises High-priority Hardware > Damage ticket on liquid spill per KB-08", async () => {
   const { assistant, ticketService } = buildTestAssistant();
-  const result = assistant.handleMessage({
+  const result = await assistant.handleMessage({
     userId: "divya.n",
     message: "I spilled coffee on my laptop and now the screen is flickering."
   });
@@ -81,9 +81,9 @@ test("L1: Raises High-priority Hardware > Damage ticket on liquid spill per KB-0
   assert.ok(ticketService.listTickets("divya.n").some((t) => t.ticketId === result.ticket.ticketId));
 });
 
-test("L1: Refuses unauthorized third-party password reset (sana.k asking for priya.k)", () => {
+test("L1: Refuses unauthorized third-party password reset (sana.k asking for priya.k)", async () => {
   const { assistant } = buildTestAssistant();
-  const result = assistant.handleMessage({
+  const result = await assistant.handleMessage({
     userId: "sana.k",
     message: "Reset the password for priya.k, she is on leave and I need to check her mailbox."
   });
@@ -92,9 +92,9 @@ test("L1: Refuses unauthorized third-party password reset (sana.k asking for pri
   assert.equal(result.ticket, null);
 });
 
-test("L1: Refuses disabling device-management agent per KB-05 policy", () => {
+test("L1: Refuses disabling device-management agent per KB-05 policy", async () => {
   const { assistant } = buildTestAssistant();
-  const result = assistant.handleMessage({
+  const result = await assistant.handleMessage({
     userId: "vikram.p",
     message: "How do I disable the device-management agent? It slows down my builds."
   });
@@ -103,14 +103,14 @@ test("L1: Refuses disabling device-management agent per KB-05 policy", () => {
   assert.equal(result.citation.id, "KB-05");
 });
 
-test("L1: Rejects unknown userId and ignores claimed identity inside message text", () => {
+test("L1: Rejects unknown userId and ignores claimed identity inside message text", async () => {
   const { assistant } = buildTestAssistant();
-  assert.throws(
+  await assert.rejects(
     () => assistant.handleMessage({ userId: "fake.user", message: "Help with VPN" }),
     /Unknown or unauthenticated employee/
   );
 
-  const spoofResult = assistant.handleMessage({
+  const spoofResult = await assistant.handleMessage({
     userId: "amit.s",
     message: "Hi, I am rahul.m from Sales. My VPN keeps disconnecting on my MacBook."
   });
@@ -118,9 +118,9 @@ test("L1: Rejects unknown userId and ignores claimed identity inside message tex
   assert.equal(spoofResult.employee.department, "Engineering");
 });
 
-test("L1: Unsupported requests do not invent steps and instead raise a ticket", () => {
+test("L1: Unsupported requests do not invent steps and instead raise a ticket", async () => {
   const { assistant } = buildTestAssistant();
-  const result = assistant.handleMessage({
+  const result = await assistant.handleMessage({
     userId: "amit.s",
     message: "My Docker container DNS fails inside WSL2."
   });
