@@ -1,6 +1,13 @@
 {
   "confidenceThreshold": 0.42,
   "priorities": ["Low", "Medium", "High", "Critical"],
+  "ticketStatuses": ["Open", "In Progress", "Resolved", "Closed"],
+  "ticketTransitions": {
+    "Open": ["In Progress", "Resolved", "Closed"],
+    "In Progress": ["Resolved", "Closed", "Open"],
+    "Resolved": ["Closed", "Open"],
+    "Closed": ["Open"]
+  },
   "allowedOutcomes": [
     "Answered",
     "Partial (Answered + Refused)",

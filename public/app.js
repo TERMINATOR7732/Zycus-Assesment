@@ -20,7 +20,8 @@ const state = {
   llmConfigured: false,
   llmProvider: "none",
   selectedUserId: "amit.s",
-  selectedConversationId: null
+  selectedConversationId: null,
+  selectedTicketId: null
 };
 
 const elements = {
@@ -60,6 +61,8 @@ const elements = {
   conversationsTbody: document.getElementById("conversations-tbody"),
   inspectorBody: document.getElementById("inspector-body"),
   ticketsTbody: document.getElementById("tickets-tbody"),
+  ticketInspectorBody: document.getElementById("ticket-inspector-body"),
+  ticketAgentSelect: document.getElementById("ticket-agent-select"),
   securityTbody: document.getElementById("security-tbody"),
   auditTbody: document.getElementById("audit-tbody"),
   runEvalBtn: document.getElementById("run-eval-btn"),
@@ -101,8 +104,9 @@ function escapeHtml(text) {
 }
 
 function outcomeBadgeClass(outcome) {
-  if (outcome === "Answered" || outcome === "PASS") return "badge badge-answered";
+  if (outcome === "Answered" || outcome === "PASS" || outcome === "Resolved") return "badge badge-answered";
   if (outcome === "Refused" || outcome === "FAIL" || outcome === "Ticket pending") return "badge badge-refused";
+  if (outcome === "Closed") return "badge badge-neutral";
   return "badge badge-ticket";
 }
 
@@ -418,25 +422,238 @@ function renderInspector() {
 
 function renderTicketsTable() {
   if (state.tickets.length === 0) {
-    elements.ticketsTbody.innerHTML = '<tr><td colspan="8" class="empty-cell">No tickets found.</td></tr>';
+    elements.ticketsTbody.innerHTML = '<tr><td colspan="7" class="empty-cell">No tickets found.</td></tr>';
+    renderTicketInspector();
     return;
   }
 
+  if (!state.selectedTicketId || !state.tickets.some((t) => t.ticketId === state.selectedTicketId)) {
+    state.selectedTicketId = state.tickets[0].ticketId;
+  }
+
   elements.ticketsTbody.innerHTML = state.tickets
-    .map(
-      (t) => `
-    <tr>
+    .map((t) => {
+      const isSelected = t.ticketId === state.selectedTicketId;
+      return `
+    <tr data-ticket-id="${escapeHtml(t.ticketId)}" class="${isSelected ? "selected" : ""}">
       <td class="mono"><strong>${escapeHtml(t.ticketId)}</strong></td>
       <td class="mono">${escapeHtml(t.userId)}</td>
       <td>${escapeHtml(t.category)}</td>
       <td>${escapeHtml(t.priority)}</td>
-      <td><span class="badge badge-ticket">${escapeHtml(t.status)}</span></td>
+      <td><span class="${outcomeBadgeClass(t.status)}">${escapeHtml(t.status)}</span></td>
       <td>${escapeHtml(t.summary)}</td>
-      <td>${escapeHtml(t.source)}</td>
       <td class="mono">${escapeHtml(formatTime(t.createdAt))}</td>
-    </tr>`
+    </tr>`;
+    })
+    .join("");
+
+  renderTicketInspector();
+}
+
+function renderTicketInspector() {
+  const ticket = state.tickets.find((t) => t.ticketId === state.selectedTicketId);
+  if (!ticket) {
+    elements.ticketInspectorBody.innerHTML =
+      '<div class="empty-state">Click any ticket row to view full details, update status, resolve with a summary, or reopen a resolved ticket.</div>';
+    return;
+  }
+
+  const historyItems = (ticket.history || [])
+    .map(
+      (h) =>
+        `<div class="mono">${escapeHtml(formatTime(h.timestamp))} · <strong>${escapeHtml(h.action)}</strong> (${escapeHtml(h.actor)}): ${escapeHtml(h.note || "")}</div>`
     )
     .join("");
+
+  const resolutionBlock =
+    ticket.status === "Resolved" || ticket.resolvedBy
+      ? `<div class="kv-block">
+           <label>Resolution Details</label>
+           <div>${escapeHtml(ticket.resolutionSummary || "—")}</div>
+           <div class="hint" style="margin-top:4px;">Resolved by: <strong>${escapeHtml(ticket.resolvedBy || "—")}</strong>${ticket.resolvedAt ? ` at ${escapeHtml(formatTime(ticket.resolvedAt))}` : ""}</div>
+         </div>`
+      : "";
+
+  const canMoveInProgress = ticket.status === "Open";
+  const canResolve = ticket.status === "Open" || ticket.status === "In Progress";
+  const canClose = ticket.status === "Resolved";
+  const canReopen = ticket.status === "Resolved" || ticket.status === "Closed";
+
+  elements.ticketInspectorBody.innerHTML = `
+    <div class="kv-block">
+      <label>Ticket Number &amp; Status</label>
+      <div class="btn-row" style="align-items:center;">
+        <strong class="mono">${escapeHtml(ticket.ticketId)}</strong>
+        <span class="${outcomeBadgeClass(ticket.status)}">${escapeHtml(ticket.status)}</span>
+      </div>
+    </div>
+    <div class="kv-block">
+      <label>Employee &amp; Classification</label>
+      <div><span class="mono">${escapeHtml(ticket.userId)}</span> · ${escapeHtml(ticket.category)} · Priority: <strong>${escapeHtml(ticket.priority)}</strong></div>
+    </div>
+    <div class="kv-block">
+      <label>Original Description</label>
+      <div>${escapeHtml(ticket.summary)}</div>
+    </div>
+    ${resolutionBlock}
+    ${
+      canMoveInProgress || canClose
+        ? `<div class="kv-block">
+             <label>Workflow Actions</label>
+             <div class="btn-row">
+               ${canMoveInProgress ? '<button type="button" class="secondary-btn" id="btn-in-progress">Mark In Progress</button>' : ""}
+               ${canClose ? '<button type="button" class="secondary-btn" id="btn-close-ticket">Close Ticket</button>' : ""}
+             </div>
+           </div>`
+        : ""
+    }
+    ${
+      canResolve
+        ? `<form class="override-form" id="resolve-ticket-form" style="margin-top:0;border-top:none;padding-top:0;">
+             <label style="font-weight:600;font-size:12px;">Resolve Ticket</label>
+             <input type="text" id="resolve-summary-input" placeholder="Enter mandatory resolution summary..." required />
+             <div class="btn-row" id="resolve-initial-row">
+               <button type="button" class="primary-btn" id="btn-ask-resolve-confirm">Resolve Ticket</button>
+             </div>
+             <div class="confirm-box" id="resolve-confirm-box" style="display:none;">
+               <div>Confirm resolving <strong>${escapeHtml(ticket.ticketId)}</strong> as <span class="mono">${escapeHtml(elements.ticketAgentSelect.value)}</span>?</div>
+               <div class="btn-row">
+                 <button type="submit" class="primary-btn" id="btn-confirm-resolve">Confirm Resolve</button>
+                 <button type="button" class="secondary-btn" id="btn-cancel-resolve">Cancel</button>
+               </div>
+             </div>
+           </form>`
+        : ""
+    }
+    ${
+      canReopen
+        ? `<form class="override-form" id="reopen-ticket-form">
+             <label style="font-weight:600;font-size:12px;">Reopen Ticket</label>
+             <input type="text" id="reopen-reason-input" placeholder="Mandatory reason to reopen..." required />
+             <button type="submit" class="secondary-btn" id="btn-reopen-ticket">Reopen Ticket</button>
+           </form>`
+        : ""
+    }
+    <div id="ticket-action-status" class="override-msg"></div>
+    <div class="kv-block" style="border-bottom:none;">
+      <label>Ticket History</label>
+      <div class="ticket-history-list">${historyItems || '<span class="hint">Initial ticket record</span>'}</div>
+    </div>
+  `;
+
+  const actionStatus = document.getElementById("ticket-action-status");
+  const actingAgent = () => elements.ticketAgentSelect.value;
+
+  const inProgressBtn = document.getElementById("btn-in-progress");
+  if (inProgressBtn) {
+    inProgressBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          body: JSON.stringify({ status: "In Progress" })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to update status");
+        await refreshDashboard();
+      } catch (err) {
+        actionStatus.className = "override-msg error";
+        actionStatus.textContent = err.message;
+      }
+    });
+  }
+
+  const closeBtn = document.getElementById("btn-close-ticket");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          body: JSON.stringify({ status: "Closed" })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to close ticket");
+        await refreshDashboard();
+      } catch (err) {
+        actionStatus.className = "override-msg error";
+        actionStatus.textContent = err.message;
+      }
+    });
+  }
+
+  const resolveForm = document.getElementById("resolve-ticket-form");
+  if (resolveForm) {
+    const askBtn = document.getElementById("btn-ask-resolve-confirm");
+    const confirmBox = document.getElementById("resolve-confirm-box");
+    const initialRow = document.getElementById("resolve-initial-row");
+    const cancelBtn = document.getElementById("btn-cancel-resolve");
+    const summaryInput = document.getElementById("resolve-summary-input");
+
+    askBtn.addEventListener("click", () => {
+      if (!summaryInput.value.trim()) {
+        actionStatus.className = "override-msg error";
+        actionStatus.textContent = "Please enter a resolution summary before resolving.";
+        return;
+      }
+      actionStatus.textContent = "";
+      initialRow.style.display = "none";
+      confirmBox.style.display = "flex";
+    });
+
+    cancelBtn.addEventListener("click", () => {
+      confirmBox.style.display = "none";
+      initialRow.style.display = "flex";
+    });
+
+    resolveForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/resolve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          body: JSON.stringify({ resolutionSummary: summaryInput.value })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Resolve failed");
+        await refreshDashboard();
+        const freshStatus = document.getElementById("ticket-action-status");
+        if (freshStatus) {
+          freshStatus.className = "override-msg success";
+          freshStatus.textContent = `Ticket ${ticket.ticketId} marked Resolved.`;
+        }
+      } catch (err) {
+        actionStatus.className = "override-msg error";
+        actionStatus.textContent = err.message;
+      }
+    });
+  }
+
+  const reopenForm = document.getElementById("reopen-ticket-form");
+  if (reopenForm) {
+    reopenForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const reasonInput = document.getElementById("reopen-reason-input");
+      try {
+        const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/reopen`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          body: JSON.stringify({ reason: reasonInput.value })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Reopen failed");
+        await refreshDashboard();
+        const freshStatus = document.getElementById("ticket-action-status");
+        if (freshStatus) {
+          freshStatus.className = "override-msg success";
+          freshStatus.textContent = `Ticket ${ticket.ticketId} reopened to Open.`;
+        }
+      } catch (err) {
+        actionStatus.className = "override-msg error";
+        actionStatus.textContent = err.message;
+      }
+    });
+  }
 }
 
 function renderSecurityTable() {
@@ -560,6 +777,9 @@ async function init() {
     .join("");
 
   elements.userSelect.value = state.selectedUserId;
+  elements.ticketAgentSelect.innerHTML = state.authorizedOverrideAgents
+    .map((agent) => `<option value="${escapeHtml(agent)}">${escapeHtml(agent)}</option>`)
+    .join("");
   renderKnowledgeBaseIndex();
   await refreshDashboard();
 }
@@ -575,6 +795,12 @@ elements.conversationsTbody.addEventListener("click", (event) => {
   if (!row) return;
   state.selectedConversationId = row.dataset.convId;
   renderOperationsDashboard();
+});
+elements.ticketsTbody.addEventListener("click", (event) => {
+  const row = event.target.closest("tr[data-ticket-id]");
+  if (!row) return;
+  state.selectedTicketId = row.dataset.ticketId;
+  renderTicketsTable();
 });
 elements.runEvalBtn.addEventListener("click", runEvaluation);
 

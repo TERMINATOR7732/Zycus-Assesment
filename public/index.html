@@ -224,28 +224,42 @@
 
       <!-- View 3: Ticket Queue -->
       <section class="view" id="view-tickets">
-        <div class="panel">
-          <div class="panel-header">
-            <h2>IT Support Ticket Queue</h2>
-            <span class="hint">Includes pre-existing mock tickets and assistant-created tickets</span>
+        <div class="ops-split">
+          <div class="panel table-panel">
+            <div class="panel-header">
+              <h2>IT Support Ticket Queue</h2>
+              <div class="filter-group">
+                <label class="hint" for="ticket-agent-select">Acting Agent:</label>
+                <select id="ticket-agent-select" class="select-compact"></select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Ticket ID</th>
+                    <th>Employee</th>
+                    <th>Category</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Summary</th>
+                    <th>Created</th>
+                  </tr>
+                </thead>
+                <tbody id="tickets-tbody"></tbody>
+              </table>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Ticket ID</th>
-                  <th>Employee</th>
-                  <th>Category</th>
-                  <th>Priority</th>
-                  <th>Status</th>
-                  <th>Summary</th>
-                  <th>Source</th>
-                  <th>Created</th>
-                </tr>
-              </thead>
-              <tbody id="tickets-tbody"></tbody>
-            </table>
-          </div>
+
+          <aside class="panel inspector-panel" id="ticket-inspector">
+            <div class="panel-header">
+              <h2>Ticket Lifecycle &amp; Resolution</h2>
+              <span class="hint">Select a ticket</span>
+            </div>
+            <div class="inspector-body" id="ticket-inspector-body">
+              <div class="empty-state">Click any ticket row to view full details, update status, resolve with a summary, or reopen a resolved ticket.</div>
+            </div>
+          </aside>
         </div>
       </section>
 

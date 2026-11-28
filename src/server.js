@@ -54,7 +54,11 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
     filePath: resolvedStorePath,
     initialTickets: appData.initialTickets
   });
-  const ticketService = createTicketService({ store });
+  const ticketService = createTicketService({
+    store,
+    transitions: appData.rules.ticketTransitions,
+    authorizedAgents: appData.rules.authorizedOverrideAgents
+  });
   const rateLimiter = createRateLimiter(rateLimitConfig || appData.rules.rateLimits);
   const usageTracker = createUsageTracker(usageLimitConfig || appData.rules.usageLimits);
   const teamsAdapter = createTeamsChannelAdapter();
@@ -93,6 +97,7 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
           employees: appData.directory,
           categories: appData.categories.map((c) => c.name),
           priorities: appData.rules.priorities || ["Low", "Medium", "High", "Critical"],
+          ticketStatuses: appData.rules.ticketStatuses || ["Open", "In Progress", "Resolved", "Closed"],
           allowedOutcomes: appData.rules.allowedOutcomes || [],
           authorizedOverrideAgents: appData.rules.authorizedOverrideAgents || [],
           confidenceThreshold: appData.rules.confidenceThreshold,
@@ -158,6 +163,46 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
           reason: body.reason
         });
         return sendJson(res, 200, updated);
+      }
+
+      // Ticket resolution workflow endpoints: trusted agent identity comes ONLY from x-agent-id header.
+      const resolveMatch = /^\/api\/tickets\/([^/]+)\/resolve$/.exec(url.pathname);
+      if (req.method === "POST" && resolveMatch) {
+        const body = await readJsonBody(req);
+        const trustedAgentId = req.headers?.["x-agent-id"] || null;
+        const updated = ticketService.resolveTicket({
+          ticketId: decodeURIComponent(resolveMatch[1]),
+          agentId: trustedAgentId,
+          resolutionSummary: body.resolutionSummary
+        });
+        const { idempotencyKey: _hidden, ...publicTicket } = updated;
+        return sendJson(res, 200, publicTicket);
+      }
+
+      const reopenMatch = /^\/api\/tickets\/([^/]+)\/reopen$/.exec(url.pathname);
+      if (req.method === "POST" && reopenMatch) {
+        const body = await readJsonBody(req);
+        const trustedAgentId = req.headers?.["x-agent-id"] || null;
+        const updated = ticketService.reopenTicket({
+          ticketId: decodeURIComponent(reopenMatch[1]),
+          agentId: trustedAgentId,
+          reason: body.reason
+        });
+        const { idempotencyKey: _hidden, ...publicTicket } = updated;
+        return sendJson(res, 200, publicTicket);
+      }
+
+      const statusMatch = /^\/api\/tickets\/([^/]+)\/status$/.exec(url.pathname);
+      if (req.method === "POST" && statusMatch) {
+        const body = await readJsonBody(req);
+        const trustedAgentId = req.headers?.["x-agent-id"] || null;
+        const updated = ticketService.transitionStatus({
+          ticketId: decodeURIComponent(statusMatch[1]),
+          agentId: trustedAgentId,
+          status: body.status
+        });
+        const { idempotencyKey: _hidden, ...publicTicket } = updated;
+        return sendJson(res, 200, publicTicket);
       }
 
       if (req.method === "GET" && url.pathname === "/api/evaluate") {
