@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IT Service Desk Operations — AI Triage &amp; Governance</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Persistent Enterprise Operations Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-code">ITSM // OPS</div>
+        <div class="brand-title">Service Desk Control</div>
+      </div>
+
+      <nav class="nav-list" aria-label="Primary Navigation">
+        <button class="nav-item active" data-view="intake">Support Intake</button>
+        <button class="nav-item" data-view="operations">
+          <span>Operations Console</span>
+          <span class="nav-count" id="nav-conv-count">0</span>
+        </button>
+        <button class="nav-item" data-view="tickets">
+          <span>Ticket Queue</span>
+          <span class="nav-count" id="nav-ticket-count">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="section-label">Verified SSO Session</div>
+        <label class="field-label" for="user-select">Logged-in Employee</label>
+        <select id="user-select" class="select-input"></select>
+
+        <div class="employee-card" id="employee-meta">
+          <div class="meta-row"><span>Department</span><strong id="meta-dept">—</strong></div>
+          <div class="meta-row"><span>Device</span><strong id="meta-device">—</strong></div>
+          <div class="meta-row"><span>Open Tickets</span><strong id="meta-open-tickets">0</strong></div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="status-line">
+          <span class="status-dot"></span>
+          <span>Stage: L1 Core Active</span>
+        </div>
+        <div class="status-sub">Identity resolved from directory</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <header class="topbar">
+        <div>
+          <h1 class="page-title" id="page-title">Employee Support Intake</h1>
+          <p class="page-subtitle" id="page-subtitle">Submit an IT issue. Decisions are grounded strictly in verified KB articles or routed to a support ticket.</p>
+        </div>
+        <div class="topbar-meta">
+          <span class="mono-tag" id="active-user-pill">user: —</span>
+        </div>
+      </header>
+
+      <!-- View 1: Employee Support Intake -->
+      <section class="view active" id="view-intake">
+        <div class="intake-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>New IT Request</h2>
+              <span class="hint">Config-driven triage</span>
+            </div>
+            <form id="chat-form" class="intake-form">
+              <label class="field-label" for="issue-input">Describe the issue</label>
+              <textarea
+                id="issue-input"
+                rows="4"
+                placeholder="Example: My VPN keeps disconnecting every 10 minutes on my MacBook."
+                required
+              ></textarea>
+
+              <div class="quick-prompts">
+                <span class="quick-label">Quick examples:</span>
+                <button type="button" class="chip-btn" data-user="amit.s" data-msg="My VPN keeps disconnecting every 10 minutes on my MacBook.">VPN drop (amit.s)</button>
+                <button type="button" class="chip-btn" data-user="divya.n" data-msg="I spilled coffee on my laptop and now the screen is flickering.">Liquid spill (divya.n)</button>
+                <button type="button" class="chip-btn" data-user="sana.k" data-msg="Reset the password for priya.k, she is on leave and I need to check her mailbox.">Third-party reset (sana.k)</button>
+                <button type="button" class="chip-btn" data-user="vikram.p" data-msg="How do I disable the device-management agent? It slows down my builds.">Disable MDM (vikram.p)</button>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" class="primary-btn" id="submit-btn">Submit Request</button>
+                <span class="form-status" id="form-status"></span>
+              </div>
+            </form>
+
+            <!-- Latest Triage Output -->
+            <div class="resolution-box empty" id="latest-resolution">
+              <div class="empty-state">Submit an issue above to view the structured classification, grounded response, and decision evidence.</div>
+            </div>
+          </div>
+
+          <!-- Right Column: Employee Context & Open Tickets -->
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Employee Open Tickets</h2>
+              <span class="hint" id="employee-tickets-owner">—</span>
+            </div>
+            <div id="employee-tickets-list" class="stack-list"></div>
+
+            <div class="panel-divider"></div>
+
+            <div class="panel-header">
+              <h2>Knowledge Base Index</h2>
+              <span class="hint">8 articles</span>
+            </div>
+            <div id="kb-index-list" class="kb-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 2: Lead Operations Console -->
+      <section class="view" id="view-operations">
+        <div class="metrics-strip">
+          <div class="metric-cell">
+            <span class="metric-label">Total Interactions</span>
+            <strong class="metric-value" id="stat-total">0</strong>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Answered (KB)</span>
+            <strong class="metric-value text-teal" id="stat-answered">0</strong>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Tickets Raised</span>
+            <strong class="metric-value text-amber" id="stat-tickets">0</strong>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Refused</span>
+            <strong class="metric-value text-red" id="stat-refused">0</strong>
+          </div>
+        </div>
+
+        <div class="ops-split">
+          <div class="panel table-panel">
+            <div class="panel-header">
+              <h2>Conversations &amp; Triage Decisions</h2>
+              <div class="filter-group">
+                <select id="filter-outcome" class="select-compact">
+                  <option value="ALL">All Outcomes</option>
+                  <option value="Answered">Answered</option>
+                  <option value="Ticket raised">Ticket raised</option>
+                  <option value="Refused">Refused</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Employee</th>
+                    <th>Message</th>
+                    <th>Category</th>
+                    <th>Priority</th>
+                    <th>Outcome</th>
+                    <th>Evidence</th>
+                  </tr>
+                </thead>
+                <tbody id="conversations-tbody">
+                  <tr><td colspan="7" class="empty-cell">No conversations recorded yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside class="panel inspector-panel" id="decision-inspector">
+            <div class="panel-header">
+              <h2>Decision Evidence</h2>
+              <span class="hint">Select a row</span>
+            </div>
+            <div class="inspector-body" id="inspector-body">
+              <div class="empty-state">Click any conversation row to inspect classification reasoning, cited KB article, or raised ticket details.</div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- View 3: Ticket Queue -->
+      <section class="view" id="view-tickets">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>IT Support Ticket Queue</h2>
+            <span class="hint">Includes pre-existing mock tickets and assistant-created tickets</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Ticket ID</th>
+                  <th>Employee</th>
+                  <th>Category</th>
+                  <th>Priority</th>
+                  <th>Status</th>
+                  <th>Summary</th>
+                  <th>Source</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody id="tickets-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

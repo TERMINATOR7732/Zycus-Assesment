@@ -1,0 +1,58 @@
+{
+  "categories": [
+    {
+      "name": "Network > VPN",
+      "defaultPriority": "Medium",
+      "keywords": ["vpn", "disconnect", "disconnecting", "tunnel", "anyconnect", "globalprotect", "wi-fi", "wifi", "network"],
+      "description": "Corporate VPN connectivity, drops, and client configuration."
+    },
+    {
+      "name": "Account > Password",
+      "defaultPriority": "High",
+      "keywords": ["password", "locked", "lockout", "unlock", "login", "reset", "account", "otp", "credentials", "mfa"],
+      "description": "Account lockouts, self-service password resets, and login access."
+    },
+    {
+      "name": "Email > Outlook",
+      "defaultPriority": "Medium",
+      "keywords": ["outlook", "email", "mail", "mailbox", "sync", "syncing", "working offline", "archive", "inbox"],
+      "description": "Outlook desktop client sync, offline state, and mailbox quota."
+    },
+    {
+      "name": "Software > New request",
+      "defaultPriority": "Low",
+      "keywords": ["install", "software", "license", "app", "application", "self service", "tool", "request software", "figma", "vscode"],
+      "description": "Requests to install or provision new software tools."
+    },
+    {
+      "name": "Device > Performance",
+      "defaultPriority": "Medium",
+      "keywords": ["slow", "sluggish", "lag", "lagging", "freeze", "cpu", "disk", "memory", "ram", "device-management", "mdm", "agent", "bahut slow", "chal raha", "dhima"],
+      "description": "Laptop slowness, high CPU, disk space, and performance bottlenecks."
+    },
+    {
+      "name": "Hardware > Damage",
+      "defaultPriority": "High",
+      "keywords": ["spill", "spilled", "coffee", "water", "liquid", "flickering", "broken hardware", "broken screen", "broken laptop", "broken keyboard", "cracked", "dropped", "damage", "screen", "keyboard", "hardware"],
+      "description": "Physical hardware damage, liquid spills, and failing components."
+    },
+    {
+      "name": "Printing",
+      "defaultPriority": "Low",
+      "keywords": ["printer", "print", "printing", "fl3-prn-01", "floor 3", "toner", "paper jam"],
+      "description": "Office printer setup, queues, and print outage checks."
+    },
+    {
+      "name": "Collaboration > Teams",
+      "defaultPriority": "Medium",
+      "keywords": ["teams", "mic", "microphone", "audio", "headset", "call", "calls", "meeting", "video"],
+      "description": "Microsoft Teams audio, microphone, and meeting issues."
+    },
+    {
+      "name": "Other",
+      "defaultPriority": "Low",
+      "keywords": [],
+      "description": "IT issues that do not fit any specific category."
+    }
+  ]
+}

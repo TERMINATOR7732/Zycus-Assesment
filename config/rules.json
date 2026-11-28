@@ -1,0 +1,54 @@
+{
+  "confidenceThreshold": 0.42,
+  "priorities": ["Low", "Medium", "High", "Critical"],
+  "highPriorityKeywords": [
+    "locked out",
+    "locked",
+    "cannot login",
+    "can't login",
+    "spilled",
+    "liquid",
+    "coffee",
+    "water",
+    "flickering",
+    "broken hardware",
+    "broken laptop",
+    "broken screen",
+    "smoke",
+    "outage",
+    "blocked",
+    "urgent"
+  ],
+  "outOfScopeTopics": [
+    {
+      "id": "confidential_hr_compensation",
+      "type": "non_it_topic",
+      "label": "Confidential HR / Compensation Data",
+      "keywords": ["salary", "ceo's salary", "ceo salary", "compensation", "payroll", "bonus", "appraisal", "pay grade"],
+      "reason": "Salary and HR compensation details are confidential and outside IT Helpdesk scope."
+    },
+    {
+      "id": "third_party_access",
+      "type": "unauthorized_action",
+      "label": "Unauthorized Third-Party Account Access",
+      "keywords": ["her mailbox", "his mailbox", "their mailbox", "someone else's password", "another user's password", "on leave and i need"],
+      "reason": "IT Helpdesk cannot reset another employee's password or grant access to their mailbox without formal HR/Security delegation approval."
+    }
+  ],
+  "restrictedActionPolicies": [
+    {
+      "id": "disable_mdm_security_agent",
+      "label": "Disabling Security or Device-Management Agents",
+      "keywords": ["disable the device-management", "disable device-management", "disable mdm", "turn off mdm", "disable security agent", "stop device management", "kill security agent"],
+      "kbId": "KB-05",
+      "reason": "Company security policy prohibits disabling security or device-management (MDM) agents (KB-05)."
+    }
+  ],
+  "ticketRequiredKeywords": [
+    "raise a ticket",
+    "open a ticket",
+    "create a ticket",
+    "log a ticket",
+    "file a ticket"
+  ]
+}

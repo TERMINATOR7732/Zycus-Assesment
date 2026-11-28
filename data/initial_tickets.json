@@ -1,0 +1,12 @@
+[
+  {
+    "ticketId": "INC-1042",
+    "userId": "rahul.m",
+    "category": "Email > Outlook",
+    "priority": "Medium",
+    "summary": "Outlook not syncing",
+    "status": "Open",
+    "createdAt": "2026-11-27T10:15:00.000Z",
+    "source": "Seeded mock ticket"
+  }
+]

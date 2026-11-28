@@ -1,0 +1,13 @@
+{
+  "name": "it-helpdesk-ai",
+  "version": "1.0.0",
+  "description": "Enterprise IT Helpdesk AI Assistant & Operations Dashboard",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

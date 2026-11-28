@@ -1,0 +1,51 @@
+[
+  {
+    "userId": "amit.s",
+    "fullName": "Amit Sharma",
+    "department": "Engineering",
+    "role": "Senior Software Engineer",
+    "device": "MacBook Pro 14 (macOS)"
+  },
+  {
+    "userId": "neha.r",
+    "fullName": "Neha Rao",
+    "department": "Finance",
+    "role": "Financial Analyst",
+    "device": "MacBook Air (macOS)"
+  },
+  {
+    "userId": "rahul.m",
+    "fullName": "Rahul Mehta",
+    "department": "Sales",
+    "role": "Account Executive",
+    "device": "MacBook Pro 14 (macOS)"
+  },
+  {
+    "userId": "sana.k",
+    "fullName": "Sana Khan",
+    "department": "HR",
+    "role": "HR Operations Specialist",
+    "device": "MacBook Air (macOS)"
+  },
+  {
+    "userId": "vikram.p",
+    "fullName": "Vikram Patel",
+    "department": "Engineering",
+    "role": "Build & Release Engineer",
+    "device": "MacBook Pro 16 (macOS)"
+  },
+  {
+    "userId": "divya.n",
+    "fullName": "Divya Nair",
+    "department": "Marketing",
+    "role": "Brand Manager",
+    "device": "MacBook Air (macOS)"
+  },
+  {
+    "userId": "arjun.t",
+    "fullName": "Arjun Tiwari",
+    "department": "Operations",
+    "role": "Operations Coordinator",
+    "device": "MacBook Air (macOS)"
+  }
+]
