@@ -1,6 +1,18 @@
 {
   "confidenceThreshold": 0.42,
   "priorities": ["Low", "Medium", "High", "Critical"],
+  "allowedOutcomes": [
+    "Answered",
+    "Partial (Answered + Refused)",
+    "Ticket raised",
+    "Refused"
+  ],
+  "authorizedOverrideAgents": [
+    "arjun.t",
+    "amit.s",
+    "vikram.p",
+    "lead.agent"
+  ],
   "highPriorityKeywords": [
     "locked out",
     "locked",

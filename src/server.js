@@ -2,6 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { loadAppData, PROJECT_ROOT } from "./config/loader.js";
+import { createPersistentStore } from "./core/store.js";
 import { createTicketService } from "./core/ticketService.js";
 import { createHelpdeskAssistant } from "./core/assistant.js";
 import { getLlmConfigFromEnv } from "./core/llmClient.js";
@@ -13,9 +14,6 @@ const MIME_TYPES = {
   ".json": "application/json; charset=utf-8"
 };
 
-/**
- * Reads the JSON body of an incoming HTTP request safely.
- */
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let body = "";
@@ -43,18 +41,28 @@ function sendJson(res, statusCode, payload) {
 }
 
 /**
- * Creates the HTTP server and wires API + static file routes.
- * Exported as a factory so automated tests can start/stop it cleanly.
+ * Creates the HTTP server with persistent JSON storage, human override APIs,
+ * and audit trail endpoints. Accepts optional storePath for isolated testing.
  */
-export function createAppServer() {
+export function createAppServer({ storePath = null } = {}) {
   const appData = loadAppData();
-  const ticketService = createTicketService(appData.initialTickets);
+  const resolvedStorePath =
+    storePath !== undefined && storePath !== null
+      ? storePath
+      : process.env.HELPDESK_STORE_PATH || path.join(PROJECT_ROOT, "data", "runtime-store.json");
+
+  const store = createPersistentStore({
+    filePath: resolvedStorePath,
+    initialTickets: appData.initialTickets
+  });
+  const ticketService = createTicketService({ store });
   const assistant = createHelpdeskAssistant({
     categories: appData.categories,
     rules: appData.rules,
     knowledgeBase: appData.knowledgeBase,
     directory: appData.directory,
-    ticketService
+    ticketService,
+    store
   });
 
   const publicDir = path.join(PROJECT_ROOT, "public");
@@ -67,7 +75,7 @@ export function createAppServer() {
         const llmConfig = getLlmConfigFromEnv();
         return sendJson(res, 200, {
           status: "ok",
-          level: "L2",
+          level: "L3",
           llmConfigured: llmConfig.configured,
           llmProvider: llmConfig.provider
         });
@@ -78,6 +86,9 @@ export function createAppServer() {
         return sendJson(res, 200, {
           employees: appData.directory,
           categories: appData.categories.map((c) => c.name),
+          priorities: appData.rules.priorities || ["Low", "Medium", "High", "Critical"],
+          allowedOutcomes: appData.rules.allowedOutcomes || [],
+          authorizedOverrideAgents: appData.rules.authorizedOverrideAgents || [],
           confidenceThreshold: appData.rules.confidenceThreshold,
           llmConfigured: llmConfig.configured,
           llmProvider: llmConfig.provider,
@@ -94,9 +105,12 @@ export function createAppServer() {
         return sendJson(res, 200, assistant.getDashboardState());
       }
 
+      if (req.method === "GET" && url.pathname === "/api/audit") {
+        return sendJson(res, 200, { auditTrail: assistant.getAuditTrail() });
+      }
+
       if (req.method === "POST" && url.pathname === "/api/chat") {
         const body = await readJsonBody(req);
-        // Identity comes from trusted session header or verified selector, not message text.
         const userId = req.headers?.["x-user-id"] || body.userId;
         if (!userId) {
           return sendJson(res, 400, { error: "Authenticated userId is required." });
@@ -109,7 +123,27 @@ export function createAppServer() {
         return sendJson(res, 200, result);
       }
 
-      // Serve static UI assets from public/
+      const overrideMatch = /^\/api\/conversations\/([^/]+)\/override$/.exec(url.pathname);
+      if (req.method === "POST" && overrideMatch) {
+        const body = await readJsonBody(req);
+        const agentId = req.headers?.["x-agent-id"] || body.agentId;
+        const updated = assistant.overrideDecision({
+          conversationId: decodeURIComponent(overrideMatch[1]),
+          agentId,
+          category: body.category,
+          priority: body.priority,
+          outcome: body.outcome,
+          reason: body.reason
+        });
+        return sendJson(res, 200, updated);
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/evaluate") {
+        const { runEvaluationSuite } = await import("../scripts/evaluate.js");
+        const report = await runEvaluationSuite({ quiet: true });
+        return sendJson(res, 200, report);
+      }
+
       const requestedPath = url.pathname === "/" ? "/index.html" : url.pathname;
       const safePath = path.normalize(requestedPath).replace(/^(\.\.[/\\])+/, "");
       const filePath = path.join(publicDir, safePath);
@@ -122,16 +156,15 @@ export function createAppServer() {
 
       return sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendJson(res, err.statusCode || 400, { error: err.message });
     }
   }
 
   const server = http.createServer(requestHandler);
 
-  return { server, requestHandler, assistant, ticketService, appData };
+  return { server, requestHandler, assistant, ticketService, store, appData };
 }
 
-// Start server only when executed directly (not when imported by tests).
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   const port = Number(process.env.PORT || 3000);
   const { server } = createAppServer();

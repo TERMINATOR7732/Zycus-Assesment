@@ -187,6 +187,47 @@ body {
   margin-bottom: 10px;
 }
 
+.override-form {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.override-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.override-form select,
+.override-form input[type="text"] {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-size: 12px;
+  background: #ffffff;
+}
+
+.override-msg {
+  font-size: 12px;
+}
+
+.override-msg.error { color: var(--accent-red); }
+.override-msg.success { color: var(--accent-teal); }
+
+.eval-summary {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 5px;
+  font-size: 13px;
+}
+
 .meta-row {
   display: flex;
   justify-content: space-between;

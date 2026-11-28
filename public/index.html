@@ -29,6 +29,13 @@
           <span>Security Events</span>
           <span class="nav-count" id="nav-sec-count">0</span>
         </button>
+        <button class="nav-item" data-view="audit">
+          <span>Audit History</span>
+          <span class="nav-count" id="nav-audit-count">0</span>
+        </button>
+        <button class="nav-item" data-view="evaluate">
+          <span>Evaluation (11)</span>
+        </button>
       </nav>
 
       <div class="sidebar-section">
@@ -54,7 +61,7 @@
       <div class="sidebar-footer">
         <div class="status-line">
           <span class="status-dot"></span>
-          <span>Stage: L2 Depth &amp; Safety</span>
+          <span>Stage: L3 Operations &amp; Audit</span>
         </div>
         <div class="status-sub" id="threshold-label">Confidence threshold: 0.42</div>
       </div>
@@ -244,6 +251,63 @@
               </thead>
               <tbody id="security-tbody">
                 <tr><td colspan="5" class="empty-cell">No security events recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 5: Audit History -->
+      <section class="view" id="view-audit">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Immutable Operations Audit Trail</h2>
+            <span class="hint">Persisted locally across restarts · secrets excluded</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Event</th>
+                  <th>Actor</th>
+                  <th>Target</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr><td colspan="5" class="empty-cell">No audit events recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 6: Evaluation Runner -->
+      <section class="view" id="view-evaluate">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>11-Scenario Assessment Evaluation</h2>
+              <span class="hint">Runs in an isolated store without polluting live dashboard data</span>
+            </div>
+            <button type="button" class="primary-btn" id="run-eval-btn">Run Evaluation Suite</button>
+          </div>
+          <div id="eval-summary" class="eval-summary">Click "Run Evaluation Suite" to execute all 11 scenarios and inspect genuine PASS/FAIL results.</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>User</th>
+                  <th>Status</th>
+                  <th>Input</th>
+                  <th>Actual Behavior</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody id="eval-tbody">
+                <tr><td colspan="6" class="empty-cell">No evaluation run executed yet in this session.</td></tr>
               </tbody>
             </table>
           </div>

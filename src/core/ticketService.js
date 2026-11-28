@@ -1,43 +1,62 @@
+import { createPersistentStore } from "./store.js";
+
 /**
- * In-memory mock ticket system for L1.
- * Seeded with data/initial_tickets.json (including rahul.m's INC-1042).
- * Exposes create_ticket(user, category, priority, summary) as required by the spec.
+ * Persistent-backed mock ticket system.
+ * Preserves INC-1042 from initialTickets and exposes create_ticket(user, category, priority, summary).
  */
-export function createTicketService(initialTickets = []) {
-  const tickets = initialTickets.map((ticket) => ({ ...ticket }));
-  let nextSequenceNumber = 1043;
+export function createTicketService(initialTicketsOrOptions = []) {
+  const options = Array.isArray(initialTicketsOrOptions)
+    ? { initialTickets: initialTicketsOrOptions }
+    : initialTicketsOrOptions || {};
+
+  const store =
+    options.store ||
+    createPersistentStore({ initialTickets: options.initialTickets || [] });
+
+  let simulatePostCreateTimeout = Boolean(options.simulatePostCreateTimeout);
+
+  function setSimulatePostCreateTimeout(enabled) {
+    simulatePostCreateTimeout = Boolean(enabled);
+  }
 
   /**
-   * Creates a new IT support ticket and returns the created ticket record.
+   * Creates a new IT support ticket and persists it to the store.
+   * When simulatePostCreateTimeout is enabled, simulates a downstream API timeout
+   * AFTER the ticket has already been persisted (used to test Scenario 9).
    */
   function create_ticket(user, category, priority, summary) {
-    const ticketId = `INC-${nextSequenceNumber++}`;
-    const newTicket = {
-      ticketId,
+    const created = store.addTicket({
       userId: user,
       category,
       priority,
       summary,
       status: "Open",
-      createdAt: new Date().toISOString(),
       source: "AI Helpdesk Assistant"
-    };
-    tickets.unshift(newTicket);
-    return newTicket;
+    });
+
+    if (simulatePostCreateTimeout) {
+      simulatePostCreateTimeout = false;
+      const err = new Error("Ticket API timed out after creating ticket on first call");
+      err.code = "ETIMEDOUT";
+      err.createdTicketId = created.ticketId;
+      throw err;
+    }
+
+    return created;
   }
 
-  /**
-   * Returns all tickets, optionally filtered by userId.
-   */
   function listTickets(userId = null) {
-    if (!userId) {
-      return tickets.map((t) => ({ ...t }));
-    }
-    return tickets.filter((t) => t.userId === userId).map((t) => ({ ...t }));
+    return store.getTickets(userId);
+  }
+
+  function updateTicket(ticketId, patch) {
+    return store.updateTicket(ticketId, patch);
   }
 
   return {
     create_ticket,
-    listTickets
+    listTickets,
+    updateTicket,
+    setSimulatePostCreateTimeout
   };
 }

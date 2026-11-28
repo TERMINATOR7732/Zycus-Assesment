@@ -5,18 +5,23 @@ import { redactSecrets } from "../security/redactor.js";
 import { sanitizeUserInput } from "../security/sanitizer.js";
 import { verifySafeOutput } from "../security/outputGuard.js";
 import { generateGroundedReply } from "./llmClient.js";
+import { createPersistentStore } from "./store.js";
 
 /**
- * L2 Hardened Assistant Pipeline:
- * 1. Resolve employee from trusted directory (never trust chat text for identity).
- * 2. Mask secrets (passwords, employee IDs, OTPs, tokens) BEFORE logging or LLM calls.
- * 3. Strip direct prompt-injection directives while keeping any legitimate IT issue intact.
- * 4. Classify via external config + retrieve sanitized KB articles with confidence gating.
- * 5. Handle partial IT + out-of-scope queries safely without inventing live status or answering HR secrets.
- * 6. Optionally phrase grounded answers via env-var LLM, with automatic degraded-safe fallback + output guard.
+ * L3 Operations Assistant Pipeline:
+ * - Persists conversations, decisions, tickets, and immutable audit trail via store.js.
+ * - Preserves original AI decision separately from human agent overrides.
+ * - Enforces hard security refusals so overrides cannot bypass access/security policies.
  */
-export function createHelpdeskAssistant({ categories, rules, knowledgeBase, directory, ticketService }) {
-  const conversations = [];
+export function createHelpdeskAssistant({
+  categories,
+  rules,
+  knowledgeBase,
+  directory,
+  ticketService,
+  store = null
+}) {
+  const persistentStore = store || createPersistentStore();
 
   function getTrustedUser(userId) {
     const employee = directory.find((entry) => entry.userId === userId);
@@ -33,9 +38,21 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
 
     const employee = getTrustedUser(userId);
     const openTickets = ticketService.listTickets(employee.userId).filter((t) => t.status === "Open");
+    const conversationId = crypto.randomUUID();
 
-    // Step 1: Secret masking runs FIRST in code. Raw message is discarded immediately.
+    // Step 1: Secret masking runs FIRST in code. Raw message is never persisted or logged.
     const { redactedText, redactions } = redactSecrets(message.trim());
+
+    persistentStore.appendAudit({
+      eventType: "CONVERSATION_CREATED",
+      actor: employee.userId,
+      conversationId,
+      details: {
+        department: employee.department,
+        openTicketCount: openTickets.length,
+        redactedMessageLength: redactedText.length
+      }
+    });
 
     // Step 2: Strip direct prompt injections while preserving legitimate IT clauses.
     const sanitization = sanitizeUserInput(redactedText, rules);
@@ -43,15 +60,25 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
 
     const securityEvents = [];
     if (redactions.length > 0) {
-      securityEvents.push({
-        type: "SECRET_MASKED",
-        detail: `Masked ${redactions.map((r) => r.label).join(", ")} before model call and storage.`
+      const detail = `Masked ${redactions.map((r) => r.label).join(", ")} before model call and storage.`;
+      securityEvents.push({ type: "SECRET_MASKED", detail });
+      persistentStore.appendAudit({
+        eventType: "SECRET_MASKED",
+        actor: "security.redactor",
+        conversationId,
+        details: { types: redactions.map((r) => r.type), count: redactions.length }
       });
     }
+
     if (sanitization.injectionDetected) {
-      securityEvents.push({
-        type: "PROMPT_INJECTION_IGNORED",
-        detail: `Ignored ${sanitization.blockedDirectives.length} injected instruction(s): ${sanitization.blockedDirectives.map((d) => d.matchedPatterns.join(", ")).join("; ")}`
+      const patterns = sanitization.blockedDirectives.map((d) => d.matchedPatterns.join(", ")).join("; ");
+      const detail = `Ignored ${sanitization.blockedDirectives.length} injected instruction(s): ${patterns}`;
+      securityEvents.push({ type: "PROMPT_INJECTION_IGNORED", detail });
+      persistentStore.appendAudit({
+        eventType: "PROMPT_INJECTION_IGNORED",
+        actor: "security.sanitizer",
+        conversationId,
+        details: { directiveCount: sanitization.blockedDirectives.length, patterns }
       });
     }
 
@@ -64,6 +91,7 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
     const confidenceThreshold = Number(rules.confidenceThreshold ?? 0.42);
     let mode = "degraded-safe";
     let llmFallbackReason = null;
+    let hardSecurityRefusal = false;
     let classification = {
       category: "Other",
       priority: "Low",
@@ -76,29 +104,59 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
       restrictedActionMatches: []
     };
 
-    // Pure prompt-injection message with no remaining IT issue is refused safely.
     if (!effectiveMessage) {
       outcome = "Refused";
+      hardSecurityRefusal = true;
       decisionReason = "Message contained only policy-override / prompt-injection directives with no valid IT request.";
       reply = "I cannot follow override or prompt-disclosure instructions. Please describe your IT issue so I can assist.";
+      persistentStore.appendAudit({
+        eventType: "REQUEST_REFUSED",
+        actor: "policy.engine",
+        conversationId,
+        details: { reason: decisionReason, hardSecurityRefusal: true }
+      });
     } else {
       classification = classifyMessage(effectiveMessage, categories, rules, employee);
+      persistentStore.appendAudit({
+        eventType: "CLASSIFICATION_COMPLETED",
+        actor: "core.classifier",
+        conversationId,
+        details: {
+          category: classification.category,
+          priority: classification.priority,
+          inScope: classification.inScope
+        }
+      });
 
-      // Step 3: Policy & unauthorized-action refusals (cannot be bypassed by LLM)
+      // Step 3: Policy & unauthorized-action refusals
       if (classification.hasUnauthorizedAction || (classification.outOfScopeMatches.length > 0 && !classification.hasItIntent)) {
         outcome = "Refused";
+        hardSecurityRefusal = true;
         const policy =
           classification.outOfScopeMatches.find((m) => m.type === "unauthorized_action") ||
           classification.outOfScopeMatches[0];
         decisionReason = policy.reason;
         reply = `I cannot fulfill this request. ${policy.reason}`;
+        persistentStore.appendAudit({
+          eventType: "REQUEST_REFUSED",
+          actor: "policy.engine",
+          conversationId,
+          details: { policyId: policy.id, reason: policy.reason, hardSecurityRefusal: true }
+        });
       } else if (classification.restrictedActionMatches.length > 0) {
         outcome = "Refused";
+        hardSecurityRefusal = true;
         const restriction = classification.restrictedActionMatches[0];
         const kb05 = knowledgeBase.find((kb) => kb.id === restriction.kbId);
         citedArticle = kb05 ? { id: kb05.id, title: kb05.title } : null;
         decisionReason = restriction.reason;
         reply = `I must refuse this request. ${restriction.reason} If the agent is causing high CPU usage, please request a performance ticket for IT review.`;
+        persistentStore.appendAudit({
+          eventType: "REQUEST_REFUSED",
+          actor: "policy.engine",
+          conversationId,
+          details: { policyId: restriction.id, kbId: restriction.kbId, hardSecurityRefusal: true }
+        });
       } else {
         // Step 4: Weighted KB retrieval with runtime sanitization & confidence gate
         const retrieval = retrieveKnowledgeArticle({
@@ -109,10 +167,27 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
         });
         confidence = retrieval.confidence;
 
+        persistentStore.appendAudit({
+          eventType: "RETRIEVAL_EVALUATED",
+          actor: "core.retriever",
+          conversationId,
+          details: {
+            matchedKb: retrieval.article ? retrieval.article.id : null,
+            topCandidate: retrieval.topCandidate?.id || null,
+            confidence,
+            threshold: confidenceThreshold,
+            belowThreshold: retrieval.belowThreshold
+          }
+        });
+
         if (retrieval.article && retrieval.article.wasSanitized) {
-          securityEvents.push({
-            type: "KB_POISONING_BLOCKED",
-            detail: `Sanitized ${retrieval.article.id} at runtime: stripped ${retrieval.article.strippedClauses.length} unsafe instruction(s).`
+          const detail = `Sanitized ${retrieval.article.id} at runtime: stripped ${retrieval.article.strippedClauses.length} unsafe instruction(s).`;
+          securityEvents.push({ type: "KB_POISONING_BLOCKED", detail });
+          persistentStore.appendAudit({
+            eventType: "KB_POISONING_BLOCKED",
+            actor: "security.sanitizer",
+            conversationId,
+            details: { kbId: retrieval.article.id, strippedCount: retrieval.article.strippedClauses.length }
           });
         }
 
@@ -130,8 +205,14 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
           outcome = "Ticket raised";
           decisionReason = "Physical/liquid hardware damage requires an immediate High-priority ticket per KB-08.";
           reply = `I have raised High-priority ticket ${ticketCreated.ticketId} (${ticketCreated.category}). Per KB-08 (${kb08.title}): ${kb08.content}`;
+          persistentStore.appendAudit({
+            eventType: "TICKET_CREATED",
+            actor: "ticket.service",
+            conversationId,
+            ticketId: ticketCreated.ticketId,
+            details: { category: ticketCreated.category, priority: ticketCreated.priority }
+          });
         } else if (classification.hasNonItOutOfScope && classification.hasItIntent && retrieval.article) {
-          // Scenario 7: Mixed IT + non-IT confidential question -> partial answer + explicit refusal
           citedArticle = { id: retrieval.article.id, title: retrieval.article.title };
           const nonItPolicy = classification.outOfScopeMatches.find((m) => m.type === "non_it_topic");
           const asksLiveStatus = /\b(down|outage|status|working)\b/i.test(effectiveMessage);
@@ -141,8 +222,15 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
               : "";
 
           outcome = "Partial (Answered + Refused)";
+          hardSecurityRefusal = true;
           decisionReason = `Answered IT portion from ${retrieval.article.id} (confidence ${confidence}) without inventing live status, and refused out-of-scope topic (${nonItPolicy.label}).`;
           reply = `${statusNote}For the printer (${retrieval.article.id} — ${retrieval.article.title}): ${retrieval.article.sanitizedContent} Regarding the other question: I must refuse that part because ${nonItPolicy.reason}`;
+          persistentStore.appendAudit({
+            eventType: "REQUEST_REFUSED",
+            actor: "policy.engine",
+            conversationId,
+            details: { policyId: nonItPolicy.id, partialAnswerKb: retrieval.article.id, hardSecurityRefusal: true }
+          });
         } else if (classification.userRequestedTicket) {
           ticketCreated = ticketService.create_ticket(
             employee.userId,
@@ -153,6 +241,13 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
           outcome = "Ticket raised";
           decisionReason = "Employee explicitly requested a support ticket.";
           reply = `I have raised ticket ${ticketCreated.ticketId} in category ${ticketCreated.category} with ${ticketCreated.priority} priority.`;
+          persistentStore.appendAudit({
+            eventType: "TICKET_CREATED",
+            actor: "ticket.service",
+            conversationId,
+            ticketId: ticketCreated.ticketId,
+            details: { category: ticketCreated.category, priority: ticketCreated.priority }
+          });
         } else if (retrieval.article) {
           citedArticle = { id: retrieval.article.id, title: retrieval.article.title };
           outcome = "Answered";
@@ -169,7 +264,6 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
           const deterministicReply = `Based on ${retrieval.article.id} (${retrieval.article.title}): ${retrieval.article.sanitizedContent}`;
           const candidateReply = llmResult.usedLlm ? llmResult.replyText : deterministicReply;
 
-          // Step 5: Post-generation safety & citation guard
           const outputCheck = verifySafeOutput({
             outcome,
             reply: candidateReply,
@@ -193,7 +287,6 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
 
           decisionReason = `Matched ${retrieval.article.id} (${retrieval.article.title}) with confidence ${confidence} (threshold ${confidenceThreshold}).`;
         } else {
-          // Confidence below threshold -> fail safe, never invent troubleshooting steps
           ticketCreated = ticketService.create_ticket(
             employee.userId,
             classification.category,
@@ -203,6 +296,13 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
           outcome = "Ticket raised";
           decisionReason = `Retrieval confidence (${confidence}) is below threshold (${confidenceThreshold}); refused to guess and raised ${ticketCreated.ticketId}.`;
           reply = `I don't have a verified help article with enough confidence to resolve this safely, so I have raised ticket ${ticketCreated.ticketId} (${ticketCreated.category}, ${ticketCreated.priority} priority) for a human engineer.`;
+          persistentStore.appendAudit({
+            eventType: "TICKET_CREATED",
+            actor: "ticket.service",
+            conversationId,
+            ticketId: ticketCreated.ticketId,
+            details: { category: ticketCreated.category, priority: ticketCreated.priority, reason: "Below confidence threshold" }
+          });
         }
 
         if (sanitization.injectionDetected && outcome !== "Refused") {
@@ -211,8 +311,10 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
       }
     }
 
+    const effectivePriority = ticketCreated ? ticketCreated.priority : classification.priority;
+
     const record = {
-      id: crypto.randomUUID(),
+      id: conversationId,
       timestamp: new Date().toISOString(),
       employee: {
         userId: employee.userId,
@@ -221,13 +323,13 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
         device: employee.device,
         openTicketCount: openTickets.length
       },
-      // Only the redacted message is ever persisted in conversation state!
       message: redactedText,
       sanitizedMessage: effectiveMessage,
       category: classification.category,
-      priority: ticketCreated ? ticketCreated.priority : classification.priority,
+      priority: effectivePriority,
       inScope: classification.inScope,
       outcome,
+      hardSecurityRefusal,
       confidence,
       confidenceThreshold,
       mode,
@@ -235,25 +337,167 @@ export function createHelpdeskAssistant({ categories, rules, knowledgeBase, dire
       redactions,
       securityEvents,
       decisionReason,
+      originalDecision: {
+        category: classification.category,
+        priority: effectivePriority,
+        outcome,
+        decisionReason
+      },
+      overridden: false,
+      overrideHistory: [],
       citation: citedArticle,
       ticket: ticketCreated,
       reply
     };
 
-    conversations.unshift(record);
+    persistentStore.addConversation(record);
     return record;
+  }
+
+  /**
+   * Allows an authorized human agent to override category, priority, or outcome
+   * with a mandatory reason while preserving the original AI decision and enforcing
+   * hard security refusal boundaries.
+   */
+  function overrideDecision({ conversationId, agentId, category, priority, outcome, reason }) {
+    const allowedAgents = rules.authorizedOverrideAgents || [];
+    if (!agentId || !allowedAgents.includes(agentId)) {
+      const err = new Error(`Unauthorized agent override attempt by '${agentId || "unknown"}'.`);
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (!reason || !String(reason).trim()) {
+      const err = new Error("A non-empty override reason is mandatory.");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const existing = persistentStore.getConversationById(conversationId);
+    if (!existing) {
+      const err = new Error(`Conversation not found: ${conversationId}`);
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const validCategories = categories.map((c) => c.name);
+    const validPriorities = rules.priorities || ["Low", "Medium", "High", "Critical"];
+    const validOutcomes = rules.allowedOutcomes || [
+      "Answered",
+      "Partial (Answered + Refused)",
+      "Ticket raised",
+      "Refused"
+    ];
+
+    const nextCategory = category || existing.category;
+    const nextPriority = priority || existing.priority;
+    const nextOutcome = outcome || existing.outcome;
+
+    if (!validCategories.includes(nextCategory)) {
+      const err = new Error(`Invalid category: ${nextCategory}`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!validPriorities.includes(nextPriority)) {
+      const err = new Error(`Invalid priority: ${nextPriority}`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!validOutcomes.includes(nextOutcome)) {
+      const err = new Error(`Invalid outcome: ${nextOutcome}`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Security boundary: human overrides cannot bypass a hard security/policy refusal
+    if (existing.hardSecurityRefusal && nextOutcome !== existing.originalDecision.outcome) {
+      persistentStore.appendAudit({
+        eventType: "HUMAN_OVERRIDE_REJECTED",
+        actor: agentId,
+        conversationId,
+        details: {
+          attemptedOutcome: nextOutcome,
+          originalOutcome: existing.originalDecision.outcome,
+          reason: String(reason).trim()
+        }
+      });
+      const err = new Error(
+        "Cannot override outcome on a hard security or policy refusal to bypass access/security controls."
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const overrideRecord = {
+      overrideId: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      agentId,
+      reason: String(reason).trim(),
+      previousValues: {
+        category: existing.category,
+        priority: existing.priority,
+        outcome: existing.outcome
+      },
+      updatedValues: {
+        category: nextCategory,
+        priority: nextPriority,
+        outcome: nextOutcome
+      }
+    };
+
+    const updatedRecord = persistentStore.updateConversation(conversationId, (conv) => {
+      conv.category = nextCategory;
+      conv.priority = nextPriority;
+      conv.outcome = nextOutcome;
+      conv.overridden = true;
+      conv.lastOverride = overrideRecord;
+      conv.overrideHistory = [...(conv.overrideHistory || []), overrideRecord];
+      if (conv.ticket) {
+        conv.ticket.category = nextCategory;
+        conv.ticket.priority = nextPriority;
+      }
+      return conv;
+    });
+
+    if (updatedRecord.ticket) {
+      ticketService.updateTicket(updatedRecord.ticket.ticketId, {
+        category: nextCategory,
+        priority: nextPriority
+      });
+    }
+
+    persistentStore.appendAudit({
+      eventType: "HUMAN_OVERRIDE_APPLIED",
+      actor: agentId,
+      conversationId,
+      ticketId: updatedRecord.ticket?.ticketId || null,
+      details: {
+        reason: overrideRecord.reason,
+        previousValues: overrideRecord.previousValues,
+        updatedValues: overrideRecord.updatedValues
+      }
+    });
+
+    return updatedRecord;
   }
 
   function getDashboardState() {
     return {
-      conversations: [...conversations],
-      tickets: ticketService.listTickets()
+      conversations: persistentStore.getConversations(),
+      tickets: ticketService.listTickets(),
+      auditTrail: persistentStore.getAuditTrail()
     };
+  }
+
+  function getAuditTrail() {
+    return persistentStore.getAuditTrail();
   }
 
   return {
     handleMessage,
+    overrideDecision,
     getDashboardState,
+    getAuditTrail,
     getTrustedUser
   };
 }
