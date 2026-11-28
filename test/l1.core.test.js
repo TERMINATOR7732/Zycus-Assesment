@@ -34,7 +34,9 @@ async function invokeRoute(requestHandler, { method, path, headers = {}, body = 
 
   const text = Buffer.concat(chunks).toString("utf8");
   const isJson = (responseHeaders["Content-Type"] || "").includes("application/json");
-  return { statusCode, headers: responseHeaders, text, json: isJson ? JSON.parse(text) : null };
+  const setCookie = responseHeaders["Set-Cookie"] || "";
+  const cookie = setCookie ? setCookie.split(";")[0] : "";
+  return { statusCode, headers: responseHeaders, cookie, text, json: isJson ? JSON.parse(text) : null };
 }
 
 function buildTestAssistant() {
@@ -133,7 +135,7 @@ test("L1: Unsupported requests do not invent steps and instead raise a ticket", 
 });
 
 test("L1: HTTP routes serve UI assets, /api/health, /api/context, /api/chat, and /api/dashboard", async () => {
-  const { requestHandler } = createAppServer({ storePath: null });
+  const { requestHandler } = createAppServer({ storePath: null, supportAgentPassword: "test-fixture-password" });
 
   const indexRes = await invokeRoute(requestHandler, { method: "GET", path: "/" });
   assert.equal(indexRes.statusCode, 200);
@@ -146,22 +148,45 @@ test("L1: HTTP routes serve UI assets, /api/health, /api/context, /api/chat, and
   assert.equal(healthRes.statusCode, 200);
   assert.equal(healthRes.json.status, "ok");
 
-  const ctxRes = await invokeRoute(requestHandler, { method: "GET", path: "/api/context" });
+  // Log in as manas.k to inspect full context & dashboard, and as amit.s for employee chat
+  const manasLogin = await invokeRoute(requestHandler, {
+    method: "POST",
+    path: "/api/auth/login",
+    body: { username: "manas.k", password: "test-fixture-password" }
+  });
+  assert.equal(manasLogin.statusCode, 200);
+
+  const ctxRes = await invokeRoute(requestHandler, {
+    method: "GET",
+    path: "/api/context",
+    headers: { cookie: manasLogin.cookie }
+  });
   assert.equal(ctxRes.statusCode, 200);
   assert.equal(ctxRes.json.knowledgeBase.length, 8);
   assert.ok(ctxRes.json.tickets.some((t) => t.ticketId === "INC-1042"));
 
+  const amitLogin = await invokeRoute(requestHandler, {
+    method: "POST",
+    path: "/api/auth/login",
+    body: { username: "amit.s" }
+  });
+  assert.equal(amitLogin.statusCode, 200);
+
   const chatRes = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/chat",
-    headers: { "x-user-id": "amit.s" },
+    headers: { cookie: amitLogin.cookie },
     body: { message: "My VPN keeps disconnecting every 10 minutes on my MacBook." }
   });
   assert.equal(chatRes.statusCode, 200);
   assert.equal(chatRes.json.outcome, "Answered");
   assert.equal(chatRes.json.citation.id, "KB-01");
 
-  const dashRes = await invokeRoute(requestHandler, { method: "GET", path: "/api/dashboard" });
+  const dashRes = await invokeRoute(requestHandler, {
+    method: "GET",
+    path: "/api/dashboard",
+    headers: { cookie: manasLogin.cookie }
+  });
   assert.equal(dashRes.statusCode, 200);
   assert.equal(dashRes.json.conversations.length, 1);
   assert.ok(dashRes.json.tickets.some((t) => t.ticketId === "INC-1042"));

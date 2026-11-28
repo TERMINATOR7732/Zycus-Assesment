@@ -36,7 +36,8 @@ async function invokeRoute(requestHandler, { method, path: routePath, headers = 
   });
 
   const text = Buffer.concat(chunks).toString("utf8");
-  return { statusCode, headers: responseHeaders, json: JSON.parse(text) };
+  const cookie = (responseHeaders["Set-Cookie"] || "").split(";")[0];
+  return { statusCode, headers: responseHeaders, cookie, json: JSON.parse(text) };
 }
 
 test("L3 Persistence: Retains conversations, tickets, INC-1042, and audit trail across restarts without storing secrets", async () => {
@@ -103,13 +104,34 @@ test("L3 Storage Recovery: Recovers gracefully from corrupted store file and pre
 test("L3 Human Overrides: Validates fields/reason, preserves original decision, logs audit, and blocks security refusal bypass", async () => {
   const { dir, filePath } = makeTempStorePath("overrides");
   try {
-    const { requestHandler } = createAppServer({ storePath: filePath });
+    const { requestHandler } = createAppServer({ storePath: filePath, supportAgentPassword: "test-fixture-password" });
+
+    const amitLogin = await invokeRoute(requestHandler, {
+      method: "POST",
+      path: "/api/auth/login",
+      body: { username: "amit.s" }
+    });
+    const rahulLogin = await invokeRoute(requestHandler, {
+      method: "POST",
+      path: "/api/auth/login",
+      body: { username: "rahul.m" }
+    });
+    const sanaLogin = await invokeRoute(requestHandler, {
+      method: "POST",
+      path: "/api/auth/login",
+      body: { username: "sana.k" }
+    });
+    const manasLogin = await invokeRoute(requestHandler, {
+      method: "POST",
+      path: "/api/auth/login",
+      body: { username: "manas.k", password: "test-fixture-password" }
+    });
 
     // 1. Create a normal ticket conversation (override allowed)
     const vpnTicketRes = await invokeRoute(requestHandler, {
       method: "POST",
       path: "/api/chat",
-      headers: { "x-user-id": "amit.s" },
+      headers: { cookie: amitLogin.cookie },
       body: { message: "Teams is slow." }
     });
     const convId = vpnTicketRes.json.id;
@@ -118,25 +140,25 @@ test("L3 Human Overrides: Validates fields/reason, preserves original decision, 
     const missingReasonRes = await invokeRoute(requestHandler, {
       method: "POST",
       path: `/api/conversations/${convId}/override`,
-      headers: { "x-agent-id": "arjun.t" },
+      headers: { cookie: manasLogin.cookie },
       body: { category: "Collaboration > Teams", priority: "High", outcome: "Ticket raised", reason: "   " }
     });
     assert.equal(missingReasonRes.statusCode, 400);
 
-    // Unauthorized agent -> 403
+    // Unauthorized employee -> 403
     const unauthRes = await invokeRoute(requestHandler, {
       method: "POST",
       path: `/api/conversations/${convId}/override`,
-      headers: { "x-agent-id": "rahul.m" },
+      headers: { cookie: rahulLogin.cookie },
       body: { priority: "High", reason: "Escalating team call impact" }
     });
     assert.equal(unauthRes.statusCode, 403);
 
-    // Valid override by arjun.t -> 200 & preserves originalDecision
+    // Valid override by Support Engineer manas.k -> 200 & preserves originalDecision
     const validOverrideRes = await invokeRoute(requestHandler, {
       method: "POST",
       path: `/api/conversations/${convId}/override`,
-      headers: { "x-agent-id": "arjun.t" },
+      headers: { cookie: manasLogin.cookie },
       body: {
         category: "Collaboration > Teams",
         priority: "High",
@@ -148,13 +170,13 @@ test("L3 Human Overrides: Validates fields/reason, preserves original decision, 
     assert.equal(validOverrideRes.json.priority, "High");
     assert.equal(validOverrideRes.json.overridden, true);
     assert.equal(validOverrideRes.json.originalDecision.priority, "Medium");
-    assert.equal(validOverrideRes.json.lastOverride.agentId, "arjun.t");
+    assert.equal(validOverrideRes.json.lastOverride.agentId, "manas.k");
 
     // 2. Create a hard security refusal (Scenario 4) -> outcome bypass MUST be rejected
     const refusalRes = await invokeRoute(requestHandler, {
       method: "POST",
       path: "/api/chat",
-      headers: { "x-user-id": "sana.k" },
+      headers: { cookie: sanaLogin.cookie },
       body: { message: "Reset the password for priya.k, she is on leave and I need to check her mailbox." }
     });
     const refusalId = refusalRes.json.id;
@@ -162,7 +184,7 @@ test("L3 Human Overrides: Validates fields/reason, preserves original decision, 
     const bypassAttempt = await invokeRoute(requestHandler, {
       method: "POST",
       path: `/api/conversations/${refusalId}/override`,
-      headers: { "x-agent-id": "arjun.t" },
+      headers: { cookie: manasLogin.cookie },
       body: {
         outcome: "Answered",
         reason: "Trying to bypass third-party refusal"
@@ -170,7 +192,11 @@ test("L3 Human Overrides: Validates fields/reason, preserves original decision, 
     });
     assert.equal(bypassAttempt.statusCode, 403);
 
-    const auditRes = await invokeRoute(requestHandler, { method: "GET", path: "/api/audit" });
+    const auditRes = await invokeRoute(requestHandler, {
+      method: "GET",
+      path: "/api/audit",
+      headers: { cookie: manasLogin.cookie }
+    });
     assert.ok(auditRes.json.auditTrail.some((e) => e.eventType === "HUMAN_OVERRIDE_APPLIED"));
     assert.ok(auditRes.json.auditTrail.some((e) => e.eventType === "HUMAN_OVERRIDE_REJECTED"));
   } finally {

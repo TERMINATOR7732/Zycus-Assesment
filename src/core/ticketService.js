@@ -54,7 +54,7 @@ export function createTicketService(initialTicketsOrOptions = []) {
     createPersistentStore({ initialTickets: options.initialTickets || [] });
 
   const transitions = options.transitions || DEFAULT_TRANSITIONS;
-  const authorizedAgents = options.authorizedAgents || null;
+  const authorizedAgents = options.authorizedAgents || ["manas.k"];
 
   let simulatePostCreateTimeout = Boolean(options.simulatePostCreateTimeout);
   let simulateUnrecoverableOutage = Boolean(options.simulateUnrecoverableOutage);

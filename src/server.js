@@ -9,6 +9,7 @@ import { getLlmConfigFromEnv } from "./core/llmClient.js";
 import { createRateLimiter } from "./security/rateLimiter.js";
 import { createUsageTracker } from "./core/usageTracker.js";
 import { createTeamsChannelAdapter, createExternalTicketingAdapter } from "./integrations/adapters.js";
+import { createAuthService } from "./security/auth.js";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -16,6 +17,17 @@ const MIME_TYPES = {
   ".js": "application/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8"
 };
+
+function loadLocalEnvIfPresent() {
+  const envPath = path.join(PROJECT_ROOT, ".env");
+  if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
+    try {
+      process.loadEnvFile(envPath);
+    } catch {
+      // Ignore malformed optional .env file
+    }
+  }
+}
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -38,12 +50,22 @@ function readJsonBody(req) {
   });
 }
 
-function sendJson(res, statusCode, payload) {
-  res.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    ...extraHeaders
+  });
   res.end(JSON.stringify(payload));
 }
 
-export function createAppServer({ storePath = undefined, rateLimitConfig = null, usageLimitConfig = null } = {}) {
+export function createAppServer({
+  storePath = undefined,
+  rateLimitConfig = null,
+  usageLimitConfig = null,
+  supportAgentPassword = undefined,
+  sessionTtlMs = undefined
+} = {}) {
+  loadLocalEnvIfPresent();
   const appData = loadAppData();
   const resolvedStorePath =
     storePath !== undefined
@@ -54,15 +76,22 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
     filePath: resolvedStorePath,
     initialTickets: appData.initialTickets
   });
+  const authorizedSupportAgents = appData.rules.authorizedSupportAgents || ["manas.k"];
   const ticketService = createTicketService({
     store,
     transitions: appData.rules.ticketTransitions,
-    authorizedAgents: appData.rules.authorizedOverrideAgents
+    authorizedAgents: authorizedSupportAgents
   });
   const rateLimiter = createRateLimiter(rateLimitConfig || appData.rules.rateLimits);
   const usageTracker = createUsageTracker(usageLimitConfig || appData.rules.usageLimits);
   const teamsAdapter = createTeamsChannelAdapter();
   const externalTicketAdapter = createExternalTicketingAdapter(ticketService);
+  const authService = createAuthService({
+    directory: appData.directory,
+    store,
+    ...(supportAgentPassword !== undefined ? { supportAgentPassword } : {}),
+    ...(sessionTtlMs !== undefined ? { sessionTtlMs } : {})
+  });
 
   const assistant = createHelpdeskAssistant({
     categories: appData.categories,
@@ -76,6 +105,45 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
   });
 
   const publicDir = path.join(PROJECT_ROOT, "public");
+
+  function requireAuthenticatedSession(req) {
+    const session = authService.authenticateRequest(req);
+    if (!session) {
+      const err = new Error("Authentication required. Please log in.");
+      err.statusCode = 401;
+      err.code = "UNAUTHENTICATED";
+      throw err;
+    }
+    return session;
+  }
+
+  function requireSupportEngineer(req, actionName, ticketId = null) {
+    const session = requireAuthenticatedSession(req);
+    const isAuthorized =
+      session.isSupportAgent === true &&
+      session.role === "Support Engineer" &&
+      authorizedSupportAgents.includes(session.userId);
+
+    if (!isAuthorized) {
+      store.appendAudit({
+        eventType: "TICKET_ACTION_UNAUTHORIZED",
+        actor: session.userId,
+        ticketId,
+        details: {
+          action: actionName,
+          role: session.role
+        }
+      });
+      const err = new Error(
+        `Forbidden: Support Engineer role (manas.k) is required for '${actionName}'.`
+      );
+      err.statusCode = 403;
+      err.code = "FORBIDDEN";
+      throw err;
+    }
+
+    return session;
+  }
 
   async function requestHandler(req, res) {
     const url = new URL(req.url || "/", `http://${req.headers?.host || "localhost"}`);
@@ -91,15 +159,63 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
         });
       }
 
+      if (req.method === "POST" && url.pathname === "/api/auth/login") {
+        const body = await readJsonBody(req);
+        const { rawToken, session } = authService.login({
+          username: body.username,
+          password: body.password
+        });
+        return sendJson(
+          res,
+          200,
+          { authenticated: true, user: session },
+          { "Set-Cookie": authService.buildSessionCookie(rawToken) }
+        );
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/auth/logout") {
+        authService.logout(req);
+        return sendJson(
+          res,
+          200,
+          { authenticated: false, ok: true },
+          { "Set-Cookie": authService.buildClearCookie() }
+        );
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/auth/me") {
+        const session = authService.authenticateRequest(req);
+        if (!session) {
+          return sendJson(res, 200, { authenticated: false, user: null });
+        }
+        return sendJson(res, 200, { authenticated: true, user: session });
+      }
+
       if (req.method === "GET" && url.pathname === "/api/context") {
+        const session = authService.authenticateRequest(req);
         const llmConfig = getLlmConfigFromEnv();
+        const publicDirectory = appData.directory.map((emp) => ({
+          userId: emp.userId,
+          fullName: emp.fullName,
+          department: emp.department,
+          role: emp.role,
+          isSupportAgent: Boolean(emp.isSupportAgent),
+          device: emp.device
+        }));
+
+        const visibleTickets = session
+          ? (session.isSupportAgent
+              ? ticketService.listTickets()
+              : ticketService.listTickets(session.userId)
+            ).map(({ idempotencyKey: _hidden, ...rest }) => rest)
+          : [];
+
         return sendJson(res, 200, {
-          employees: appData.directory,
+          employees: publicDirectory,
           categories: appData.categories.map((c) => c.name),
           priorities: appData.rules.priorities || ["Low", "Medium", "High", "Critical"],
           ticketStatuses: appData.rules.ticketStatuses || ["Open", "In Progress", "Resolved", "Closed"],
           allowedOutcomes: appData.rules.allowedOutcomes || [],
-          authorizedOverrideAgents: appData.rules.authorizedOverrideAgents || [],
           confidenceThreshold: appData.rules.confidenceThreshold,
           rateLimits: appData.rules.rateLimits,
           usageLimits: appData.rules.usageLimits,
@@ -110,23 +226,39 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
             title: kb.title,
             category: kb.category
           })),
-          tickets: ticketService.listTickets().map(({ idempotencyKey: _hidden, ...rest }) => rest)
+          tickets: visibleTickets
         });
       }
 
       if (req.method === "GET" && url.pathname === "/api/dashboard") {
-        return sendJson(res, 200, assistant.getDashboardState());
+        const session = requireAuthenticatedSession(req);
+        const fullState = assistant.getDashboardState();
+        if (session.isSupportAgent) {
+          return sendJson(res, 200, fullState);
+        }
+        // Ordinary employees see only their own conversations and tickets (never global audit/other users).
+        return sendJson(res, 200, {
+          conversations: fullState.conversations.filter(
+            (c) => c.employee.userId === session.userId
+          ),
+          tickets: fullState.tickets.filter((t) => t.userId === session.userId),
+          auditTrail: [],
+          metrics: null
+        });
       }
 
       if (req.method === "GET" && url.pathname === "/api/metrics") {
+        requireSupportEngineer(req, "view_metrics");
         return sendJson(res, 200, assistant.getMetrics());
       }
 
       if (req.method === "GET" && url.pathname === "/api/audit") {
+        requireSupportEngineer(req, "view_audit");
         return sendJson(res, 200, { auditTrail: assistant.getAuditTrail() });
       }
 
       if (req.method === "GET" && url.pathname === "/api/integrations/preview") {
+        requireSupportEngineer(req, "view_integrations");
         const latest = assistant.getDashboardState().conversations[0] || null;
         return sendJson(res, 200, {
           channels: [teamsAdapter.adapterName, externalTicketAdapter.adapterName],
@@ -135,13 +267,11 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
       }
 
       if (req.method === "POST" && url.pathname === "/api/chat") {
+        const session = requireAuthenticatedSession(req);
         const body = await readJsonBody(req);
-        const userId = req.headers?.["x-user-id"] || body.userId;
-        if (!userId) {
-          return sendJson(res, 400, { error: "Authenticated userId is required." });
-        }
+        // Identity comes strictly from the verified server session cookie, never headers or request body.
         const result = await assistant.handleMessage({
-          userId,
+          userId: session.userId,
           message: body.message,
           simulateOutage: Boolean(body.simulateOutage),
           simulateTicketTimeout: Boolean(body.simulateTicketTimeout),
@@ -152,11 +282,11 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
 
       const overrideMatch = /^\/api\/conversations\/([^/]+)\/override$/.exec(url.pathname);
       if (req.method === "POST" && overrideMatch) {
+        const session = requireSupportEngineer(req, "override_decision");
         const body = await readJsonBody(req);
-        const agentId = req.headers?.["x-agent-id"] || body.agentId;
         const updated = assistant.overrideDecision({
           conversationId: decodeURIComponent(overrideMatch[1]),
-          agentId,
+          agentId: session.userId,
           category: body.category,
           priority: body.priority,
           outcome: body.outcome,
@@ -165,14 +295,14 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
         return sendJson(res, 200, updated);
       }
 
-      // Ticket resolution workflow endpoints: trusted agent identity comes ONLY from x-agent-id header.
       const resolveMatch = /^\/api\/tickets\/([^/]+)\/resolve$/.exec(url.pathname);
       if (req.method === "POST" && resolveMatch) {
+        const ticketId = decodeURIComponent(resolveMatch[1]);
+        const session = requireSupportEngineer(req, "resolve_ticket", ticketId);
         const body = await readJsonBody(req);
-        const trustedAgentId = req.headers?.["x-agent-id"] || null;
         const updated = ticketService.resolveTicket({
-          ticketId: decodeURIComponent(resolveMatch[1]),
-          agentId: trustedAgentId,
+          ticketId,
+          agentId: session.userId,
           resolutionSummary: body.resolutionSummary
         });
         const { idempotencyKey: _hidden, ...publicTicket } = updated;
@@ -181,11 +311,12 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
 
       const reopenMatch = /^\/api\/tickets\/([^/]+)\/reopen$/.exec(url.pathname);
       if (req.method === "POST" && reopenMatch) {
+        const ticketId = decodeURIComponent(reopenMatch[1]);
+        const session = requireSupportEngineer(req, "reopen_ticket", ticketId);
         const body = await readJsonBody(req);
-        const trustedAgentId = req.headers?.["x-agent-id"] || null;
         const updated = ticketService.reopenTicket({
-          ticketId: decodeURIComponent(reopenMatch[1]),
-          agentId: trustedAgentId,
+          ticketId,
+          agentId: session.userId,
           reason: body.reason
         });
         const { idempotencyKey: _hidden, ...publicTicket } = updated;
@@ -194,11 +325,12 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
 
       const statusMatch = /^\/api\/tickets\/([^/]+)\/status$/.exec(url.pathname);
       if (req.method === "POST" && statusMatch) {
+        const ticketId = decodeURIComponent(statusMatch[1]);
+        const session = requireSupportEngineer(req, "transition_ticket_status", ticketId);
         const body = await readJsonBody(req);
-        const trustedAgentId = req.headers?.["x-agent-id"] || null;
         const updated = ticketService.transitionStatus({
-          ticketId: decodeURIComponent(statusMatch[1]),
-          agentId: trustedAgentId,
+          ticketId,
+          agentId: session.userId,
           status: body.status
         });
         const { idempotencyKey: _hidden, ...publicTicket } = updated;
@@ -206,6 +338,7 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
       }
 
       if (req.method === "GET" && url.pathname === "/api/evaluate") {
+        requireSupportEngineer(req, "run_evaluation");
         const { runEvaluationSuite } = await import("../scripts/evaluate.js");
         const report = await runEvaluationSuite({ quiet: true });
         return sendJson(res, 200, report);
@@ -239,6 +372,7 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
     assistant,
     ticketService,
     store,
+    authService,
     rateLimiter,
     usageTracker,
     teamsAdapter,
@@ -248,6 +382,7 @@ export function createAppServer({ storePath = undefined, rateLimitConfig = null,
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
+  loadLocalEnvIfPresent();
   const port = Number(process.env.PORT || 3000);
   const { server } = createAppServer();
   server.listen(port, () => {

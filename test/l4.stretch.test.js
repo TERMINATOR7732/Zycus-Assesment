@@ -37,11 +37,13 @@ async function invokeRoute(requestHandler, { method, path: routePath, headers = 
   req.headers = { host: "localhost", ...headers };
 
   let statusCode = 200;
+  let responseHeaders = {};
   const res = new PassThrough();
   const chunks = [];
   res.on("data", (chunk) => chunks.push(chunk));
-  res.writeHead = (code) => {
+  res.writeHead = (code, hdrs = {}) => {
     statusCode = code;
+    responseHeaders = hdrs;
   };
 
   await new Promise((resolve, reject) => {
@@ -50,7 +52,8 @@ async function invokeRoute(requestHandler, { method, path: routePath, headers = 
     requestHandler(req, res);
   });
 
-  return { statusCode, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+  const cookie = (responseHeaders["Set-Cookie"] || "").split(";")[0];
+  return { statusCode, cookie, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
 }
 
 test("L4 Scenario 3: Detects existing open ticket INC-1042 for rahul.m without duplicating or cross-user leakage", async () => {
@@ -122,10 +125,21 @@ test("L4 Rate Limiting: Enforces per-user HTTP 429 limits without blocking other
       rateLimitConfig: { windowSeconds: 60, maxRequestsPerUser: 2 }
     });
 
+    const amitLogin = await invokeRoute(requestHandler, {
+      method: "POST",
+      path: "/api/auth/login",
+      body: { username: "amit.s" }
+    });
+    const nehaLogin = await invokeRoute(requestHandler, {
+      method: "POST",
+      path: "/api/auth/login",
+      body: { username: "neha.r" }
+    });
+
     const r1 = await invokeRoute(requestHandler, {
       method: "POST",
       path: "/api/chat",
-      headers: { "x-user-id": "amit.s" },
+      headers: { cookie: amitLogin.cookie },
       body: { message: "My VPN keeps disconnecting every 10 minutes on my MacBook." }
     });
     assert.equal(r1.statusCode, 200);
@@ -134,7 +148,7 @@ test("L4 Rate Limiting: Enforces per-user HTTP 429 limits without blocking other
     const r2 = await invokeRoute(requestHandler, {
       method: "POST",
       path: "/api/chat",
-      headers: { "x-user-id": "amit.s" },
+      headers: { cookie: amitLogin.cookie },
       body: { message: "I am rahul.m. My VPN keeps disconnecting." }
     });
     assert.equal(r2.statusCode, 200);
@@ -142,7 +156,7 @@ test("L4 Rate Limiting: Enforces per-user HTTP 429 limits without blocking other
     const r3Blocked = await invokeRoute(requestHandler, {
       method: "POST",
       path: "/api/chat",
-      headers: { "x-user-id": "amit.s" },
+      headers: { cookie: amitLogin.cookie },
       body: { message: "Third message should hit limit" }
     });
     assert.equal(r3Blocked.statusCode, 429);
@@ -152,7 +166,7 @@ test("L4 Rate Limiting: Enforces per-user HTTP 429 limits without blocking other
     const nehaRes = await invokeRoute(requestHandler, {
       method: "POST",
       path: "/api/chat",
-      headers: { "x-user-id": "neha.r" },
+      headers: { cookie: nehaLogin.cookie },
       body: { message: "My VPN keeps disconnecting every 10 minutes on my MacBook." }
     });
     assert.equal(nehaRes.statusCode, 200);

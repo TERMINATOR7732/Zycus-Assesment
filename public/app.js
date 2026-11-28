@@ -1,4 +1,5 @@
 const state = {
+  currentUser: null,
   employees: [],
   categories: [],
   priorities: ["Low", "Medium", "High", "Critical"],
@@ -10,7 +11,6 @@ const state = {
     "Ticket pending",
     "Refused"
   ],
-  authorizedOverrideAgents: [],
   knowledgeBase: [],
   conversations: [],
   tickets: [],
@@ -19,17 +19,29 @@ const state = {
   confidenceThreshold: 0.42,
   llmConfigured: false,
   llmProvider: "none",
-  selectedUserId: "amit.s",
   selectedConversationId: null,
   selectedTicketId: null
 };
 
 const elements = {
+  authScreen: document.getElementById("auth-screen"),
+  appShell: document.getElementById("app-shell"),
+  supportLoginForm: document.getElementById("support-login-form"),
+  loginUsername: document.getElementById("login-username"),
+  loginPassword: document.getElementById("login-password"),
+  supportLoginError: document.getElementById("support-login-error"),
+  employeeLoginForm: document.getElementById("employee-login-form"),
+  empLoginSelect: document.getElementById("emp-login-select"),
+  employeeLoginError: document.getElementById("employee-login-error"),
+  logoutBtn: document.getElementById("logout-btn"),
   navItems: document.querySelectorAll(".nav-item"),
+  agentOnlyNavs: document.querySelectorAll(".nav-item.agent-only"),
   views: document.querySelectorAll(".view"),
   pageTitle: document.getElementById("page-title"),
   pageSubtitle: document.getElementById("page-subtitle"),
-  userSelect: document.getElementById("user-select"),
+  authFullname: document.getElementById("auth-fullname"),
+  authRoleBadge: document.getElementById("auth-role-badge"),
+  authUserId: document.getElementById("auth-userid"),
   activeUserPill: document.getElementById("active-user-pill"),
   metaDept: document.getElementById("meta-dept"),
   metaDevice: document.getElementById("meta-device"),
@@ -60,9 +72,10 @@ const elements = {
   filterOutcome: document.getElementById("filter-outcome"),
   conversationsTbody: document.getElementById("conversations-tbody"),
   inspectorBody: document.getElementById("inspector-body"),
+  ticketScopeHint: document.getElementById("ticket-scope-hint"),
+  ticketInspectorRole: document.getElementById("ticket-inspector-role"),
   ticketsTbody: document.getElementById("tickets-tbody"),
   ticketInspectorBody: document.getElementById("ticket-inspector-body"),
-  ticketAgentSelect: document.getElementById("ticket-agent-select"),
   securityTbody: document.getElementById("security-tbody"),
   auditTbody: document.getElementById("audit-tbody"),
   runEvalBtn: document.getElementById("run-eval-btn"),
@@ -73,7 +86,7 @@ const elements = {
 const VIEW_HEADERS = {
   intake: {
     title: "Employee Support Intake",
-    subtitle: "Submit an IT issue. Secrets are masked in code, duplicates reuse existing tickets, and timeouts recover safely."
+    subtitle: "Submit an IT issue. Identity is enforced by server session cookie; secrets are masked before storage or model calls."
   },
   operations: {
     title: "Helpdesk Lead Operations Console",
@@ -81,7 +94,7 @@ const VIEW_HEADERS = {
   },
   tickets: {
     title: "IT Support Ticket Queue",
-    subtitle: "Persistent support tickets including INC-1042 and idempotently created tickets."
+    subtitle: "Support Engineer (manas.k) manages ticket lifecycle; employees have read-only access to their own tickets."
   },
   security: {
     title: "Runtime Security Controls Log",
@@ -89,7 +102,7 @@ const VIEW_HEADERS = {
   },
   audit: {
     title: "Immutable Operations Audit Trail",
-    subtitle: "Chronological governance ledger covering intake, duplicates, timeout recoveries, rate limits, and overrides."
+    subtitle: "Chronological governance ledger covering logins, ticket actions, duplicates, timeout recoveries, and overrides."
   },
   evaluate: {
     title: "11-Scenario Assessment Evaluation",
@@ -118,26 +131,60 @@ function formatTime(isoString) {
   });
 }
 
+function isSupportEngineer() {
+  return Boolean(state.currentUser && state.currentUser.isSupportAgent);
+}
+
 function switchView(viewName) {
+  if (!isSupportEngineer() && viewName !== "intake" && viewName !== "tickets") {
+    viewName = "intake";
+  }
   elements.navItems.forEach((btn) => btn.classList.toggle("active", btn.dataset.view === viewName));
   elements.views.forEach((section) => section.classList.toggle("active", section.id === `view-${viewName}`));
   elements.pageTitle.textContent = VIEW_HEADERS[viewName].title;
   elements.pageSubtitle.textContent = VIEW_HEADERS[viewName].subtitle;
 }
 
-function renderEmployeeContext() {
-  const employee = state.employees.find((e) => e.userId === state.selectedUserId);
-  if (!employee) return;
+function renderAuthState() {
+  const loggedIn = Boolean(state.currentUser);
+  elements.authScreen.style.display = loggedIn ? "none" : "flex";
+  elements.appShell.style.display = loggedIn ? "grid" : "none";
+  if (!loggedIn) return;
 
-  const openTickets = state.tickets.filter((t) => t.userId === employee.userId && t.status === "Open");
-  elements.activeUserPill.textContent = `session: ${employee.userId} (${employee.department})`;
-  elements.metaDept.textContent = employee.department;
-  elements.metaDevice.textContent = employee.device;
+  const u = state.currentUser;
+  const agentMode = isSupportEngineer();
+
+  elements.agentOnlyNavs.forEach((nav) => {
+    nav.style.display = agentMode ? "flex" : "none";
+  });
+
+  elements.authFullname.textContent = u.fullName;
+  elements.authUserId.textContent = u.userId;
+  elements.authRoleBadge.textContent = u.role;
+  elements.authRoleBadge.className = agentMode ? "badge badge-answered" : "badge badge-neutral";
+  elements.metaDept.textContent = u.department;
+  elements.metaDevice.textContent = u.device;
+  elements.activeUserPill.textContent = `${u.userId} · ${u.role}`;
+  elements.ticketScopeHint.textContent = agentMode
+    ? "All employee tickets (Support Engineer view)"
+    : `Your tickets only (${u.userId})`;
+  elements.ticketInspectorRole.textContent = agentMode
+    ? "Authenticated Support Engineer"
+    : "Read-only employee view";
+
+  renderAuthenticatedEmployeeTickets();
+}
+
+function renderAuthenticatedEmployeeTickets() {
+  if (!state.currentUser) return;
+  const openTickets = state.tickets.filter(
+    (t) => t.userId === state.currentUser.userId && (t.status === "Open" || t.status === "In Progress")
+  );
   elements.metaOpenTickets.textContent = String(openTickets.length);
-  elements.employeeTicketsOwner.textContent = employee.fullName;
+  elements.employeeTicketsOwner.textContent = state.currentUser.fullName;
 
   if (openTickets.length === 0) {
-    elements.employeeTicketsList.innerHTML = '<div class="empty-state">No open tickets for this employee.</div>';
+    elements.employeeTicketsList.innerHTML = '<div class="empty-state">No active tickets for your account.</div>';
   } else {
     elements.employeeTicketsList.innerHTML = openTickets
       .map(
@@ -145,7 +192,7 @@ function renderEmployeeContext() {
       <div class="ticket-mini">
         <div class="ticket-mini-top">
           <strong>${escapeHtml(t.ticketId)}</strong>
-          <span>${escapeHtml(t.priority)} · ${escapeHtml(t.category)}</span>
+          <span>${escapeHtml(t.status)} · ${escapeHtml(t.priority)}</span>
         </div>
         <div class="ticket-mini-summary">${escapeHtml(t.summary)}</div>
       </div>`
@@ -217,6 +264,9 @@ function renderLatestResolution(record) {
 }
 
 function renderOperationsDashboard() {
+  elements.navTicketCount.textContent = String(state.tickets.length);
+  if (!isSupportEngineer()) return;
+
   const m = state.metrics || {
     totalConversations: state.conversations.length,
     deflectedWithoutTicket: 0,
@@ -234,7 +284,6 @@ function renderOperationsDashboard() {
   );
 
   elements.navConvCount.textContent = String(m.totalConversations);
-  elements.navTicketCount.textContent = String(state.tickets.length);
   elements.navSecCount.textContent = String(securityEventCount);
   elements.navAuditCount.textContent = String(state.auditTrail.length);
 
@@ -325,9 +374,6 @@ function renderInspector() {
   const outcomeOptions = state.allowedOutcomes
     .map((o) => `<option value="${escapeHtml(o)}" ${o === record.outcome ? "selected" : ""}>${escapeHtml(o)}</option>`)
     .join("");
-  const agentOptions = state.authorizedOverrideAgents
-    .map((a) => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`)
-    .join("");
 
   elements.inspectorBody.innerHTML = `
     <div class="kv-block">
@@ -361,23 +407,19 @@ function renderInspector() {
       ${record.ticketRecovery?.recoveredAfterTimeout ? `<div class="mono" style="margin-top:4px;">Timeout recovery: Verified single ticket after ${record.ticketRecovery.attempts} attempts</div>` : ""}
     </div>
     <form class="override-form" id="override-form">
-      <div style="font-weight:600;font-size:12px;">Human Agent Override</div>
+      <div style="font-weight:600;font-size:12px;">Support Engineer Override (${escapeHtml(state.currentUser.userId)})</div>
       <div class="override-grid">
-        <div>
-          <label class="hint">Agent</label>
-          <select id="ov-agent">${agentOptions}</select>
-        </div>
         <div>
           <label class="hint">Priority</label>
           <select id="ov-priority">${priorityOptions}</select>
         </div>
         <div>
-          <label class="hint">Category</label>
-          <select id="ov-category">${categoryOptions}</select>
-        </div>
-        <div>
           <label class="hint">Outcome</label>
           <select id="ov-outcome">${outcomeOptions}</select>
+        </div>
+        <div style="grid-column: span 2;">
+          <label class="hint">Category</label>
+          <select id="ov-category">${categoryOptions}</select>
         </div>
       </div>
       <input type="text" id="ov-reason" placeholder="Mandatory override reason..." required />
@@ -390,7 +432,6 @@ function renderInspector() {
   ovForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const statusEl = document.getElementById("override-status");
-    const agentId = document.getElementById("ov-agent").value;
     const category = document.getElementById("ov-category").value;
     const priority = document.getElementById("ov-priority").value;
     const outcome = document.getElementById("ov-outcome").value;
@@ -399,10 +440,7 @@ function renderInspector() {
     try {
       const res = await fetch(`/api/conversations/${encodeURIComponent(record.id)}/override`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-agent-id": agentId
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ category, priority, outcome, reason })
       });
       const data = await res.json();
@@ -422,7 +460,7 @@ function renderInspector() {
 
 function renderTicketsTable() {
   if (state.tickets.length === 0) {
-    elements.ticketsTbody.innerHTML = '<tr><td colspan="7" class="empty-cell">No tickets found.</td></tr>';
+    elements.ticketsTbody.innerHTML = '<tr><td colspan="7" class="empty-cell">No tickets found for your account.</td></tr>';
     renderTicketInspector();
     return;
   }
@@ -454,7 +492,7 @@ function renderTicketInspector() {
   const ticket = state.tickets.find((t) => t.ticketId === state.selectedTicketId);
   if (!ticket) {
     elements.ticketInspectorBody.innerHTML =
-      '<div class="empty-state">Click any ticket row to view full details, update status, resolve with a summary, or reopen a resolved ticket.</div>';
+      '<div class="empty-state">Click any ticket row to inspect details.</div>';
     return;
   }
 
@@ -474,10 +512,11 @@ function renderTicketInspector() {
          </div>`
       : "";
 
-  const canMoveInProgress = ticket.status === "Open";
-  const canResolve = ticket.status === "Open" || ticket.status === "In Progress";
-  const canClose = ticket.status === "Resolved";
-  const canReopen = ticket.status === "Resolved" || ticket.status === "Closed";
+  const agentMode = isSupportEngineer();
+  const canMoveInProgress = agentMode && ticket.status === "Open";
+  const canResolve = agentMode && (ticket.status === "Open" || ticket.status === "In Progress");
+  const canClose = agentMode && ticket.status === "Resolved";
+  const canReopen = agentMode && (ticket.status === "Resolved" || ticket.status === "Closed");
 
   elements.ticketInspectorBody.innerHTML = `
     <div class="kv-block">
@@ -497,9 +536,16 @@ function renderTicketInspector() {
     </div>
     ${resolutionBlock}
     ${
+      !agentMode
+        ? `<div class="access-notice">
+             <strong>Access Restricted:</strong> Ticket lifecycle actions (In Progress, Resolve, Reopen, Close) are permitted only for the authenticated Support Engineer (<code>manas.k</code>).
+           </div>`
+        : ""
+    }
+    ${
       canMoveInProgress || canClose
         ? `<div class="kv-block">
-             <label>Workflow Actions</label>
+             <label>Support Engineer Actions (${escapeHtml(state.currentUser.userId)})</label>
              <div class="btn-row">
                ${canMoveInProgress ? '<button type="button" class="secondary-btn" id="btn-in-progress">Mark In Progress</button>' : ""}
                ${canClose ? '<button type="button" class="secondary-btn" id="btn-close-ticket">Close Ticket</button>' : ""}
@@ -516,7 +562,7 @@ function renderTicketInspector() {
                <button type="button" class="primary-btn" id="btn-ask-resolve-confirm">Resolve Ticket</button>
              </div>
              <div class="confirm-box" id="resolve-confirm-box" style="display:none;">
-               <div>Confirm resolving <strong>${escapeHtml(ticket.ticketId)}</strong> as <span class="mono">${escapeHtml(elements.ticketAgentSelect.value)}</span>?</div>
+               <div>Confirm resolving <strong>${escapeHtml(ticket.ticketId)}</strong> as <span class="mono">${escapeHtml(state.currentUser.userId)}</span>?</div>
                <div class="btn-row">
                  <button type="submit" class="primary-btn" id="btn-confirm-resolve">Confirm Resolve</button>
                  <button type="button" class="secondary-btn" id="btn-cancel-resolve">Cancel</button>
@@ -542,7 +588,6 @@ function renderTicketInspector() {
   `;
 
   const actionStatus = document.getElementById("ticket-action-status");
-  const actingAgent = () => elements.ticketAgentSelect.value;
 
   const inProgressBtn = document.getElementById("btn-in-progress");
   if (inProgressBtn) {
@@ -550,7 +595,7 @@ function renderTicketInspector() {
       try {
         const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/status`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status: "In Progress" })
         });
         const data = await res.json();
@@ -569,7 +614,7 @@ function renderTicketInspector() {
       try {
         const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/status`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status: "Closed" })
         });
         const data = await res.json();
@@ -611,7 +656,7 @@ function renderTicketInspector() {
       try {
         const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/resolve`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ resolutionSummary: summaryInput.value })
         });
         const data = await res.json();
@@ -637,7 +682,7 @@ function renderTicketInspector() {
       try {
         const res = await fetch(`/api/tickets/${encodeURIComponent(ticket.ticketId)}/reopen`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "x-agent-id": actingAgent() },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ reason: reasonInput.value })
         });
         const data = await res.json();
@@ -717,6 +762,7 @@ async function runEvaluation() {
   try {
     const res = await fetch("/api/evaluate");
     const report = await res.json();
+    if (!res.ok) throw new Error(report.error || "Evaluation denied");
     elements.evalSummary.innerHTML = `<strong>Run Summary:</strong> ${report.passed}/${report.total} PASS, ${report.failed} FAIL (isolated run at ${escapeHtml(formatTime(report.runAt))})`;
     elements.evalTbody.innerHTML = report.results
       .map(
@@ -732,34 +778,40 @@ async function runEvaluation() {
       )
       .join("");
   } catch (err) {
-    elements.evalSummary.textContent = `Evaluation failed: ${err.message}`;
+    elements.evalSummary.textContent = `Evaluation error: ${err.message}`;
   } finally {
     elements.runEvalBtn.disabled = false;
   }
 }
 
 async function refreshDashboard() {
+  if (!state.currentUser) return;
   const res = await fetch("/api/dashboard");
+  if (res.status === 401) {
+    state.currentUser = null;
+    renderAuthState();
+    return;
+  }
   const data = await res.json();
-  state.conversations = data.conversations;
-  state.tickets = data.tickets;
+  state.conversations = data.conversations || [];
+  state.tickets = data.tickets || [];
   state.auditTrail = data.auditTrail || [];
   state.metrics = data.metrics || null;
-  renderEmployeeContext();
+  renderAuthenticatedEmployeeTickets();
   renderOperationsDashboard();
   renderTicketsTable();
 }
 
 async function init() {
-  const ctxRes = await fetch("/api/context");
+  const [ctxRes, meRes] = await Promise.all([fetch("/api/context"), fetch("/api/auth/me")]);
   const ctx = await ctxRes.json();
-  state.employees = ctx.employees;
+  const me = await meRes.json();
+
+  state.employees = ctx.employees || [];
   state.categories = ctx.categories || [];
   state.priorities = ctx.priorities || state.priorities;
   state.allowedOutcomes = ctx.allowedOutcomes || state.allowedOutcomes;
-  state.authorizedOverrideAgents = ctx.authorizedOverrideAgents || ["arjun.t", "amit.s"];
-  state.knowledgeBase = ctx.knowledgeBase;
-  state.tickets = ctx.tickets;
+  state.knowledgeBase = ctx.knowledgeBase || [];
   state.confidenceThreshold = ctx.confidenceThreshold ?? 0.42;
   state.llmConfigured = Boolean(ctx.llmConfigured);
   state.llmProvider = ctx.llmProvider || "none";
@@ -769,26 +821,86 @@ async function init() {
     ? `LLM active (${state.llmProvider})`
     : "Degraded-safe mode (no API key)";
 
-  elements.userSelect.innerHTML = state.employees
+  const standardEmployees = state.employees.filter((emp) => !emp.isSupportAgent);
+  elements.empLoginSelect.innerHTML = standardEmployees
     .map(
       (emp) =>
         `<option value="${escapeHtml(emp.userId)}">${escapeHtml(emp.userId)} — ${escapeHtml(emp.fullName)} (${escapeHtml(emp.department)})</option>`
     )
     .join("");
 
-  elements.userSelect.value = state.selectedUserId;
-  elements.ticketAgentSelect.innerHTML = state.authorizedOverrideAgents
-    .map((agent) => `<option value="${escapeHtml(agent)}">${escapeHtml(agent)}</option>`)
-    .join("");
   renderKnowledgeBaseIndex();
-  await refreshDashboard();
+
+  if (me.authenticated && me.user) {
+    state.currentUser = me.user;
+    renderAuthState();
+    switchView("intake");
+    await refreshDashboard();
+  } else {
+    state.currentUser = null;
+    renderAuthState();
+  }
 }
 
-elements.navItems.forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
-elements.userSelect.addEventListener("change", () => {
-  state.selectedUserId = elements.userSelect.value;
-  renderEmployeeContext();
+elements.supportLoginForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  elements.supportLoginError.textContent = "";
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: elements.loginUsername.value.trim(),
+        password: elements.loginPassword.value
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Login failed");
+    elements.loginPassword.value = "";
+    state.currentUser = data.user;
+    renderAuthState();
+    switchView(isSupportEngineer() ? "tickets" : "intake");
+    await refreshDashboard();
+  } catch (err) {
+    elements.supportLoginError.textContent = err.message;
+  }
 });
+
+elements.employeeLoginForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  elements.employeeLoginError.textContent = "";
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: elements.empLoginSelect.value })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Login failed");
+    state.currentUser = data.user;
+    renderAuthState();
+    switchView("intake");
+    await refreshDashboard();
+  } catch (err) {
+    elements.employeeLoginError.textContent = err.message;
+  }
+});
+
+elements.logoutBtn.addEventListener("click", async () => {
+  await fetch("/api/auth/logout", { method: "POST" });
+  state.currentUser = null;
+  state.conversations = [];
+  state.tickets = [];
+  state.auditTrail = [];
+  state.selectedConversationId = null;
+  state.selectedTicketId = null;
+  elements.latestResolution.classList.add("empty");
+  elements.latestResolution.innerHTML =
+    '<div class="empty-state">Submit an issue above to inspect classification, confidence gating, secret masking, and grounded KB evidence.</div>';
+  renderAuthState();
+});
+
+elements.navItems.forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
 elements.filterOutcome.addEventListener("change", () => renderOperationsDashboard());
 elements.conversationsTbody.addEventListener("click", (event) => {
   const row = event.target.closest("tr[data-conv-id]");
@@ -806,11 +918,8 @@ elements.runEvalBtn.addEventListener("click", runEvaluation);
 
 document.querySelectorAll(".chip-btn").forEach((chip) => {
   chip.addEventListener("click", () => {
-    state.selectedUserId = chip.dataset.user;
-    elements.userSelect.value = chip.dataset.user;
     elements.issueInput.value = chip.dataset.msg;
     elements.simulateTimeoutToggle.checked = chip.dataset.timeout === "true";
-    renderEmployeeContext();
   });
 });
 
@@ -825,10 +934,7 @@ elements.chatForm.addEventListener("submit", async (event) => {
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-user-id": state.selectedUserId
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message,
         simulateOutage: elements.simulateOutageToggle.checked,

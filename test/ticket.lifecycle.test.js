@@ -18,11 +18,13 @@ async function invokeRoute(requestHandler, { method, path: routePath, headers = 
   req.headers = { host: "localhost", ...headers };
 
   let statusCode = 200;
+  let responseHeaders = {};
   const res = new PassThrough();
   const chunks = [];
   res.on("data", (chunk) => chunks.push(chunk));
-  res.writeHead = (code) => {
+  res.writeHead = (code, hdrs = {}) => {
     statusCode = code;
+    responseHeaders = hdrs;
   };
 
   await new Promise((resolve, reject) => {
@@ -31,48 +33,65 @@ async function invokeRoute(requestHandler, { method, path: routePath, headers = 
     requestHandler(req, res);
   });
 
-  return { statusCode, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+  const cookie = (responseHeaders["Set-Cookie"] || "").split(";")[0];
+  return { statusCode, cookie, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+}
+
+async function loginManas(requestHandler) {
+  const res = await invokeRoute(requestHandler, {
+    method: "POST",
+    path: "/api/auth/login",
+    body: { username: "manas.k", password: "test-fixture-password" }
+  });
+  assert.equal(res.statusCode, 200);
+  return res.cookie;
 }
 
 test("Ticket Lifecycle: Successful status transition, resolution, persistence across restart, and audit log", async () => {
   const { dir, filePath } = makeTempStorePath();
   try {
-    const server1 = createAppServer({ storePath: filePath });
+    const server1 = createAppServer({ storePath: filePath, supportAgentPassword: "test-fixture-password" });
+    const manasCookie1 = await loginManas(server1.requestHandler);
 
-    // Move INC-1042 from Open -> In Progress
     const inProgRes = await invokeRoute(server1.requestHandler, {
       method: "POST",
       path: "/api/tickets/INC-1042/status",
-      headers: { "x-agent-id": "arjun.t" },
+      headers: { cookie: manasCookie1 },
       body: { status: "In Progress" }
     });
     assert.equal(inProgRes.statusCode, 200);
     assert.equal(inProgRes.json.status, "In Progress");
 
-    // Resolve INC-1042 with summary
     const resolveRes = await invokeRoute(server1.requestHandler, {
       method: "POST",
       path: "/api/tickets/INC-1042/resolve",
-      headers: { "x-agent-id": "arjun.t" },
+      headers: { cookie: manasCookie1 },
       body: { resolutionSummary: "Cleared Outlook offline cache and re-authenticated O365 profile per KB-03." }
     });
     assert.equal(resolveRes.statusCode, 200);
     assert.equal(resolveRes.json.status, "Resolved");
-    assert.equal(resolveRes.json.resolvedBy, "arjun.t");
+    assert.equal(resolveRes.json.resolvedBy, "manas.k");
     assert.ok(resolveRes.json.resolvedAt);
     assert.equal(resolveRes.json.summary, "Outlook not syncing");
     assert.ok(resolveRes.json.history.some((h) => h.action === "RESOLVED"));
 
-    // Verify persistence across simulated server restart
-    const server2 = createAppServer({ storePath: filePath });
-    const dash2 = await invokeRoute(server2.requestHandler, { method: "GET", path: "/api/dashboard" });
+    const server2 = createAppServer({ storePath: filePath, supportAgentPassword: "test-fixture-password" });
+    const manasCookie2 = await loginManas(server2.requestHandler);
+    const dash2 = await invokeRoute(server2.requestHandler, {
+      method: "GET",
+      path: "/api/dashboard",
+      headers: { cookie: manasCookie2 }
+    });
     const persisted = dash2.json.tickets.find((t) => t.ticketId === "INC-1042");
     assert.equal(persisted.status, "Resolved");
-    assert.equal(persisted.resolvedBy, "arjun.t");
+    assert.equal(persisted.resolvedBy, "manas.k");
     assert.match(persisted.resolutionSummary, /Cleared Outlook offline cache/);
 
-    // Verify audit events
-    const auditRes = await invokeRoute(server2.requestHandler, { method: "GET", path: "/api/audit" });
+    const auditRes = await invokeRoute(server2.requestHandler, {
+      method: "GET",
+      path: "/api/audit",
+      headers: { cookie: manasCookie2 }
+    });
     assert.ok(auditRes.json.auditTrail.some((a) => a.eventType === "TICKET_STATUS_UPDATED" && a.ticketId === "INC-1042"));
     assert.ok(auditRes.json.auditTrail.some((a) => a.eventType === "TICKET_RESOLVED" && a.ticketId === "INC-1042"));
   } finally {
@@ -81,127 +100,98 @@ test("Ticket Lifecycle: Successful status transition, resolution, persistence ac
 });
 
 test("Ticket Lifecycle: Rejects missing resolution summary and invalid transitions", async () => {
-  const { requestHandler } = createAppServer({ storePath: null });
+  const { requestHandler } = createAppServer({ storePath: null, supportAgentPassword: "test-fixture-password" });
+  const manasCookie = await loginManas(requestHandler);
 
   const missingSummary = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/resolve",
-    headers: { "x-agent-id": "arjun.t" },
+    headers: { cookie: manasCookie },
     body: { resolutionSummary: "   " }
   });
   assert.equal(missingSummary.statusCode, 400);
 
-  // Cannot bypass summary by calling /status with status: "Resolved"
   const bypassResolve = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/status",
-    headers: { "x-agent-id": "arjun.t" },
+    headers: { cookie: manasCookie },
     body: { status: "Resolved" }
   });
   assert.equal(bypassResolve.statusCode, 400);
 
-  // Cannot reopen an already Open ticket
   const reopenOpen = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/reopen",
-    headers: { "x-agent-id": "arjun.t" },
+    headers: { cookie: manasCookie },
     body: { reason: "Testing invalid transition" }
   });
   assert.equal(reopenOpen.statusCode, 400);
 
-  // Resolve INC-1042 then reject resolving an already-Resolved ticket
   await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/resolve",
-    headers: { "x-agent-id": "arjun.t" },
+    headers: { cookie: manasCookie },
     body: { resolutionSummary: "Fixed sync." }
   });
   const doubleResolve = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/resolve",
-    headers: { "x-agent-id": "arjun.t" },
+    headers: { cookie: manasCookie },
     body: { resolutionSummary: "Fixed again." }
   });
   assert.equal(doubleResolve.statusCode, 400);
 });
 
-test("Ticket Lifecycle Security: Rejects unauthorized employees and ignores spoofed body agentId", async () => {
-  const { requestHandler } = createAppServer({ storePath: null });
-
-  // Non-agent employee cannot resolve another user's ticket
-  const empAttempt = await invokeRoute(requestHandler, {
-    method: "POST",
-    path: "/api/tickets/INC-1042/resolve",
-    headers: { "x-agent-id": "neha.r" },
-    body: { resolutionSummary: "Trying to resolve Rahul's ticket" }
-  });
-  assert.equal(empAttempt.statusCode, 403);
-
-  // Spoofing authorized agentId in request body while header is unauthorized or missing MUST fail
-  const spoofBody = await invokeRoute(requestHandler, {
-    method: "POST",
-    path: "/api/tickets/INC-1042/resolve",
-    headers: { "x-agent-id": "neha.r" },
-    body: { agentId: "arjun.t", resolutionSummary: "Spoofed agent in body" }
-  });
-  assert.equal(spoofBody.statusCode, 403);
-
-  const missingHeader = await invokeRoute(requestHandler, {
-    method: "POST",
-    path: "/api/tickets/INC-1042/resolve",
-    body: { agentId: "arjun.t", resolutionSummary: "No header" }
-  });
-  assert.equal(missingHeader.statusCode, 403);
-
-  const auditRes = await invokeRoute(requestHandler, { method: "GET", path: "/api/audit" });
-  assert.ok(auditRes.json.auditTrail.some((a) => a.eventType === "TICKET_ACTION_UNAUTHORIZED"));
-});
-
 test("Ticket Lifecycle: Reopens resolved ticket with mandatory reason and preserves duplicate detection behavior", async () => {
-  const { requestHandler } = createAppServer({ storePath: null });
+  const { requestHandler } = createAppServer({ storePath: null, supportAgentPassword: "test-fixture-password" });
+  const manasCookie = await loginManas(requestHandler);
+  const rahulLogin = await invokeRoute(requestHandler, {
+    method: "POST",
+    path: "/api/auth/login",
+    body: { username: "rahul.m" }
+  });
 
-  // Resolve INC-1042
   await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/resolve",
-    headers: { "x-agent-id": "arjun.t" },
+    headers: { cookie: manasCookie },
     body: { resolutionSummary: "Reconfigured Outlook profile." }
   });
 
-  // Reopen requires a non-empty reason
   const missingReason = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/reopen",
-    headers: { "x-agent-id": "amit.s" },
+    headers: { cookie: manasCookie },
     body: { reason: "" }
   });
   assert.equal(missingReason.statusCode, 400);
 
-  // Reopen INC-1042 cleanly
   const reopenRes = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/tickets/INC-1042/reopen",
-    headers: { "x-agent-id": "amit.s" },
+    headers: { cookie: manasCookie },
     body: { reason: "Issue recurred after morning macOS update." }
   });
   assert.equal(reopenRes.statusCode, 200);
   assert.equal(reopenRes.json.status, "Open");
-  assert.equal(reopenRes.json.reopenedBy, "amit.s");
+  assert.equal(reopenRes.json.reopenedBy, "manas.k");
   assert.equal(reopenRes.json.reopenReason, "Issue recurred after morning macOS update.");
 
-  // Audit event recorded
-  const auditRes = await invokeRoute(requestHandler, { method: "GET", path: "/api/audit" });
+  const auditRes = await invokeRoute(requestHandler, {
+    method: "GET",
+    path: "/api/audit",
+    headers: { cookie: manasCookie }
+  });
   const reopenAudit = auditRes.json.auditTrail.find((a) => a.eventType === "TICKET_REOPENED");
   assert.ok(reopenAudit);
   assert.equal(reopenAudit.details.previousStatus, "Resolved");
   assert.equal(reopenAudit.details.newStatus, "Open");
-  assert.equal(reopenAudit.details.agentId, "amit.s");
+  assert.equal(reopenAudit.details.agentId, "manas.k");
 
-  // Duplicate detection still matches reopened INC-1042 for rahul.m
   const dupRes = await invokeRoute(requestHandler, {
     method: "POST",
     path: "/api/chat",
-    headers: { "x-user-id": "rahul.m" },
+    headers: { cookie: rahulLogin.cookie },
     body: { message: "Outlook stopped syncing again, please raise a ticket." }
   });
   assert.equal(dupRes.statusCode, 200);

@@ -25,11 +25,11 @@
     "maxEstimatedCostUsdPerUser": 0.50
   },
   "duplicateTicketSimilarityThreshold": 0.35,
+  "authorizedSupportAgents": [
+    "manas.k"
+  ],
   "authorizedOverrideAgents": [
-    "arjun.t",
-    "amit.s",
-    "vikram.p",
-    "lead.agent"
+    "manas.k"
   ],
   "highPriorityKeywords": [
     "locked out",
