@@ -586,7 +586,22 @@ textarea:focus {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: 6px;
+  margin-bottom: 10px;
+}
+
+.metrics-strip-6 {
+  grid-template-columns: repeat(6, 1fr);
+}
+
+.usage-strip {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: var(--ink-secondary);
   margin-bottom: 16px;
+  font-family: var(--font-mono);
 }
 
 .metric-cell {

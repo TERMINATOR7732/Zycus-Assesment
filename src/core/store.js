@@ -3,15 +3,16 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 /**
- * Creates a persistent JSON-backed store with atomic writes (write temp + rename)
- * and automatic recovery if the storage file is corrupted on disk.
- * When filePath is null, operates as an isolated in-memory store (useful for unit tests/evals).
+ * Persistent JSON-backed store with atomic writes, corrupted-file recovery,
+ * idempotency record tracking, and an immutable audit trail.
+ * When filePath is null, operates as an isolated in-memory store.
  */
 export function createPersistentStore({ filePath = null, initialTickets = [] } = {}) {
   const state = {
     nextTicketSeq: 1043,
     conversations: [],
     tickets: [],
+    idempotencyRecords: {},
     auditTrail: []
   };
 
@@ -21,7 +22,6 @@ export function createPersistentStore({ filePath = null, initialTickets = [] } =
         state.tickets.push({ ...seed });
       }
     }
-    // Keep sequence above any existing INC-XXXX number
     for (const ticket of state.tickets) {
       const match = /^INC-(\d+)$/.exec(ticket.ticketId || "");
       if (match) {
@@ -83,6 +83,7 @@ export function createPersistentStore({ filePath = null, initialTickets = [] } =
       state.nextTicketSeq = Number(parsed.nextTicketSeq || 1043);
       state.conversations = parsed.conversations;
       state.tickets = parsed.tickets;
+      state.idempotencyRecords = parsed.idempotencyRecords || {};
       state.auditTrail = parsed.auditTrail;
       ensureInitialTickets();
       persist();
@@ -96,6 +97,7 @@ export function createPersistentStore({ filePath = null, initialTickets = [] } =
       state.nextTicketSeq = 1043;
       state.conversations = [];
       state.tickets = [];
+      state.idempotencyRecords = {};
       state.auditTrail = [];
       ensureInitialTickets();
       appendAudit({
@@ -134,7 +136,16 @@ export function createPersistentStore({ filePath = null, initialTickets = [] } =
         : state.tickets;
       return list.map((t) => structuredClone(t));
     },
+    getTicketByIdempotencyKey(idempotencyKey) {
+      if (!idempotencyKey) return null;
+      const found = state.tickets.find((t) => t.idempotencyKey === idempotencyKey);
+      return found ? structuredClone(found) : null;
+    },
     addTicket(ticketData) {
+      if (ticketData.idempotencyKey) {
+        const existing = state.tickets.find((t) => t.idempotencyKey === ticketData.idempotencyKey);
+        if (existing) return structuredClone(existing);
+      }
       const ticketId = `INC-${state.nextTicketSeq++}`;
       const newTicket = {
         ticketId,
@@ -152,6 +163,18 @@ export function createPersistentStore({ filePath = null, initialTickets = [] } =
       state.tickets[idx] = { ...state.tickets[idx], ...patch };
       persist();
       return structuredClone(state.tickets[idx]);
+    },
+    getIdempotencyRecord(key) {
+      const rec = state.idempotencyRecords[key];
+      return rec ? structuredClone(rec) : null;
+    },
+    saveIdempotencyRecord(key, record) {
+      state.idempotencyRecords[key] = {
+        ...structuredClone(record),
+        updatedAt: new Date().toISOString()
+      };
+      persist();
+      return structuredClone(state.idempotencyRecords[key]);
     },
     getAuditTrail() {
       return state.auditTrail.map((entry) => structuredClone(entry));

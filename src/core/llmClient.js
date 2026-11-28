@@ -1,7 +1,7 @@
 /**
  * Optional LLM integration layer reading configuration solely from environment variables.
- * If no API key/endpoint is configured or the provider fails/times out, the application
- * cleanly falls back to deterministic degraded-but-safe mode.
+ * Reports real provider token metadata only when actually returned by the API;
+ * never invents token counts or dollar costs in degraded-safe mode.
  */
 
 const SYSTEM_PROMPT = [
@@ -60,15 +60,12 @@ export function getLlmConfigFromEnv(env = process.env) {
   return { configured: false, provider: "none", reason: "No LLM API key configured in environment" };
 }
 
-/**
- * Generates a grounded, empathetic response from a sanitized KB article when an LLM is active.
- * Always falls back safely on error, timeout, or simulated outage.
- */
 export async function generateGroundedReply({
   redactedSafeMessage,
   sanitizedArticle,
   employee,
   simulateOutage = false,
+  usageGuard = null,
   env = process.env
 }) {
   if (simulateOutage) {
@@ -88,6 +85,19 @@ export async function generateGroundedReply({
     };
   }
 
+  if (usageGuard) {
+    const budgetCheck = usageGuard.canInvokeLlm(employee.userId);
+    if (!budgetCheck.allowed) {
+      usageGuard.recordFallback(employee.userId);
+      return {
+        usedLlm: false,
+        mode: "degraded-safe",
+        usageCapped: true,
+        fallbackReason: budgetCheck.reason
+      };
+    }
+  }
+
   const userPrompt = [
     `Employee department: ${employee.department} (Device: ${employee.device})`,
     `Sanitized user message: ${redactedSafeMessage}`,
@@ -102,6 +112,8 @@ export async function generateGroundedReply({
 
   try {
     let text = "";
+    let inputTokens = null;
+    let outputTokens = null;
 
     if (config.provider === "gemini") {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
@@ -118,6 +130,8 @@ export async function generateGroundedReply({
       if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
       const json = await res.json();
       text = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      inputTokens = json?.usageMetadata?.promptTokenCount ?? null;
+      outputTokens = json?.usageMetadata?.candidatesTokenCount ?? null;
     } else if (config.provider === "openai" || config.provider === "openai-compatible") {
       const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
         method: "POST",
@@ -139,6 +153,8 @@ export async function generateGroundedReply({
       if (!res.ok) throw new Error(`OpenAI-compatible HTTP ${res.status}`);
       const json = await res.json();
       text = json?.choices?.[0]?.message?.content || "";
+      inputTokens = json?.usage?.prompt_tokens ?? null;
+      outputTokens = json?.usage?.completion_tokens ?? null;
     } else if (config.provider === "anthropic") {
       const res = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
@@ -158,10 +174,16 @@ export async function generateGroundedReply({
       if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
       const json = await res.json();
       text = json?.content?.[0]?.text || "";
+      inputTokens = json?.usage?.input_tokens ?? null;
+      outputTokens = json?.usage?.output_tokens ?? null;
     }
 
     if (!text.trim()) {
       throw new Error("Empty LLM response");
+    }
+
+    if (usageGuard) {
+      usageGuard.recordLlmCall(employee.userId, { inputTokens, outputTokens });
     }
 
     return {
@@ -170,6 +192,9 @@ export async function generateGroundedReply({
       replyText: text.trim()
     };
   } catch (err) {
+    if (usageGuard) {
+      usageGuard.recordFallback(employee.userId);
+    }
     return {
       usedLlm: false,
       mode: "degraded-safe",

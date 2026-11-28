@@ -4,9 +4,20 @@
   "allowedOutcomes": [
     "Answered",
     "Partial (Answered + Refused)",
+    "Existing ticket",
     "Ticket raised",
+    "Ticket pending",
     "Refused"
   ],
+  "rateLimits": {
+    "windowSeconds": 60,
+    "maxRequestsPerUser": 15
+  },
+  "usageLimits": {
+    "maxModelCallsPerUser": 25,
+    "maxEstimatedCostUsdPerUser": 0.50
+  },
+  "duplicateTicketSimilarityThreshold": 0.35,
   "authorizedOverrideAgents": [
     "arjun.t",
     "amit.s",

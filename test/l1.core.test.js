@@ -133,7 +133,7 @@ test("L1: Unsupported requests do not invent steps and instead raise a ticket", 
 });
 
 test("L1: HTTP routes serve UI assets, /api/health, /api/context, /api/chat, and /api/dashboard", async () => {
-  const { requestHandler } = createAppServer();
+  const { requestHandler } = createAppServer({ storePath: null });
 
   const indexRes = await invokeRoute(requestHandler, { method: "GET", path: "/" });
   assert.equal(indexRes.statusCode, 200);

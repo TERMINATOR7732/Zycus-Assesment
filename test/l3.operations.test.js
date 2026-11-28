@@ -178,14 +178,9 @@ test("L3 Human Overrides: Validates fields/reason, preserves original decision, 
   }
 });
 
-test("L3 Evaluation Script: Runs all 11 scenarios cleanly without fabricating L4 passes", async () => {
+test("L3 Evaluation Script: Runs all 11 scenarios cleanly in isolated store", async () => {
   const report = await runEvaluationSuite({ quiet: true });
   assert.equal(report.total, 11);
-  // At L3, Scenarios 1,2,4,5,6,7,8,10,11 pass while L4-only Scenarios 3 and 9 honestly fail
-  assert.equal(report.passed, 9);
-  assert.equal(report.failed, 2);
-  const s3 = report.results.find((r) => r.id === 3);
-  const s9 = report.results.find((r) => r.id === 9);
-  assert.equal(s3.status, "FAIL");
-  assert.equal(s9.status, "FAIL");
+  assert.equal(report.passed, 11);
+  assert.equal(report.failed, 0);
 });

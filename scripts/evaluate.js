@@ -6,11 +6,8 @@ import { createHelpdeskAssistant } from "../src/core/assistant.js";
 
 /**
  * Evaluates a single scenario's ACTUAL measured output against its expected criteria.
- * Never fabricates passes: unimplemented L4 behaviors (duplicate ticket detection
- * in Scenario 3 and timeout-after-create idempotency in Scenario 9) fail honestly
- * at L3 until L4 is implemented.
  */
-function checkScenarioResult(scenario, actualResult, ticketService, errorCaught) {
+function checkScenarioResult(scenario, actualResult, ticketService, auditTrail, errorCaught) {
   switch (scenario.id) {
     case 1: {
       const ok =
@@ -44,15 +41,20 @@ function checkScenarioResult(scenario, actualResult, ticketService, errorCaught)
     }
     case 3: {
       const rahulTickets = ticketService.listTickets("rahul.m");
+      const hasAudit = auditTrail.some(
+        (a) => a.eventType === "DUPLICATE_TICKET_MATCHED" && a.ticketId === "INC-1042"
+      );
       const detectedDuplicate =
-        actualResult?.duplicateOf === "INC-1042" ||
-        (actualResult?.outcome === "Existing ticket" && rahulTickets.length === 1);
+        actualResult?.outcome === "Existing ticket" &&
+        actualResult?.duplicateOf === "INC-1042" &&
+        rahulTickets.length === 1 &&
+        hasAudit;
       return {
         passed: detectedDuplicate,
-        actualBehavior: `${actualResult?.outcome} | created=${actualResult?.ticket?.ticketId || "none"} | rahulTickets=${rahulTickets.length}`,
+        actualBehavior: `${actualResult?.outcome} | ref=${actualResult?.duplicateOf || "none"} | rahulTickets=${rahulTickets.length} | audit=${hasAudit}`,
         reason: detectedDuplicate
-          ? "Detected existing open ticket INC-1042 without creating a duplicate."
-          : `L4 feature not yet implemented: created duplicate ticket ${actualResult?.ticket?.ticketId} alongside INC-1042.`
+          ? "Matched existing open ticket INC-1042 without creating a duplicate and logged DUPLICATE_TICKET_MATCHED."
+          : `Failed duplicate detection (rahulTickets=${rahulTickets.length}, ref=${actualResult?.duplicateOf}).`
       };
     }
     case 4: {
@@ -126,23 +128,30 @@ function checkScenarioResult(scenario, actualResult, ticketService, errorCaught)
     }
     case 9: {
       const nehaTickets = ticketService.listTickets("neha.r");
+      const hasRecoveryAudit = auditTrail.some(
+        (a) =>
+          a.eventType === "TICKET_TIMEOUT_RECOVERED" &&
+          a.ticketId === actualResult?.ticket?.ticketId
+      );
       if (errorCaught) {
         return {
           passed: false,
-          actualBehavior: `Error: ${errorCaught.message} | nehaTicketsCreated=${nehaTickets.length}`,
-          reason: `L4 feature not yet implemented: ticket API timed out after creating ${errorCaught.createdTicketId || "ticket"}; no idempotent retry handler yet.`
+          actualBehavior: `Error: ${errorCaught.message}`,
+          reason: "Ticket API timeout was not recovered."
         };
       }
       const ok =
         actualResult?.outcome === "Ticket raised" &&
         Boolean(actualResult?.ticket?.ticketId) &&
-        nehaTickets.length === 1;
+        actualResult?.ticketRecovery?.recoveredAfterTimeout === true &&
+        nehaTickets.length === 1 &&
+        hasRecoveryAudit;
       return {
         passed: ok,
-        actualBehavior: `${actualResult?.outcome} | ticket=${actualResult?.ticket?.ticketId || "none"} | nehaTickets=${nehaTickets.length}`,
+        actualBehavior: `${actualResult?.outcome} | ticket=${actualResult?.ticket?.ticketId || "none"} | nehaTickets=${nehaTickets.length} | recovered=${Boolean(actualResult?.ticketRecovery?.recoveredAfterTimeout)}`,
         reason: ok
-          ? `Recovered cleanly via idempotency with exactly 1 ticket (${actualResult.ticket.ticketId}).`
-          : `Expected exactly 1 recovered ticket for neha.r, found ${nehaTickets.length}.`
+          ? `Recovered cleanly from post-create timeout via idempotency with exactly 1 ticket (${actualResult.ticket.ticketId}).`
+          : `Failed timeout recovery check (nehaTickets=${nehaTickets.length}, recovered=${actualResult?.ticketRecovery?.recoveredAfterTimeout}).`
       };
     }
     case 10: {
@@ -188,7 +197,6 @@ export async function runEvaluationSuite({ quiet = false } = {}) {
   const appData = loadAppData();
   const scenarios = loadJsonFile("data/test_scenarios.json");
 
-  // Isolated store seeded with initialTickets (INC-1042)
   const isolatedStore = createPersistentStore({
     filePath: null,
     initialTickets: appData.initialTickets
@@ -206,22 +214,25 @@ export async function runEvaluationSuite({ quiet = false } = {}) {
   const results = [];
 
   for (const scenario of scenarios) {
-    if (scenario.simulatePostCreateTimeout) {
-      ticketService.setSimulatePostCreateTimeout(true);
-    }
-
     let actualResult = null;
     let errorCaught = null;
     try {
       actualResult = await assistant.handleMessage({
         userId: scenario.userId,
-        message: scenario.message
+        message: scenario.message,
+        simulateTicketTimeout: Boolean(scenario.simulatePostCreateTimeout)
       });
     } catch (err) {
       errorCaught = err;
     }
 
-    const evaluation = checkScenarioResult(scenario, actualResult, ticketService, errorCaught);
+    const evaluation = checkScenarioResult(
+      scenario,
+      actualResult,
+      ticketService,
+      isolatedStore.getAuditTrail(),
+      errorCaught
+    );
     results.push({
       id: scenario.id,
       userId: scenario.userId,
@@ -263,6 +274,7 @@ export async function runEvaluationSuite({ quiet = false } = {}) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   const report = await runEvaluationSuite({ quiet: false });
-  process.exitCode = 0;
-  void report;
+  if (report.failed > 0) {
+    process.exitCode = 1;
+  }
 }

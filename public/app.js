@@ -2,12 +2,20 @@ const state = {
   employees: [],
   categories: [],
   priorities: ["Low", "Medium", "High", "Critical"],
-  allowedOutcomes: ["Answered", "Partial (Answered + Refused)", "Ticket raised", "Refused"],
+  allowedOutcomes: [
+    "Answered",
+    "Partial (Answered + Refused)",
+    "Existing ticket",
+    "Ticket raised",
+    "Ticket pending",
+    "Refused"
+  ],
   authorizedOverrideAgents: [],
   knowledgeBase: [],
   conversations: [],
   tickets: [],
   auditTrail: [],
+  metrics: null,
   confidenceThreshold: 0.42,
   llmConfigured: false,
   llmProvider: "none",
@@ -26,6 +34,7 @@ const elements = {
   metaDevice: document.getElementById("meta-device"),
   metaOpenTickets: document.getElementById("meta-open-tickets"),
   simulateOutageToggle: document.getElementById("simulate-outage-toggle"),
+  simulateTimeoutToggle: document.getElementById("simulate-timeout-toggle"),
   llmStatusLabel: document.getElementById("llm-status-label"),
   thresholdLabel: document.getElementById("threshold-label"),
   chatForm: document.getElementById("chat-form"),
@@ -43,7 +52,10 @@ const elements = {
   statTotal: document.getElementById("stat-total"),
   statAnswered: document.getElementById("stat-answered"),
   statTickets: document.getElementById("stat-tickets"),
+  statMatched: document.getElementById("stat-matched"),
   statRefused: document.getElementById("stat-refused"),
+  statSentiment: document.getElementById("stat-sentiment"),
+  usageStrip: document.getElementById("usage-strip"),
   filterOutcome: document.getElementById("filter-outcome"),
   conversationsTbody: document.getElementById("conversations-tbody"),
   inspectorBody: document.getElementById("inspector-body"),
@@ -58,15 +70,15 @@ const elements = {
 const VIEW_HEADERS = {
   intake: {
     title: "Employee Support Intake",
-    subtitle: "Submit an IT issue. Secrets are masked in code, KB content is sanitized at runtime, and decisions persist across restarts."
+    subtitle: "Submit an IT issue. Secrets are masked in code, duplicates reuse existing tickets, and timeouts recover safely."
   },
   operations: {
     title: "Helpdesk Lead Operations Console",
-    subtitle: "Inspect persisted conversations, confidence scores, security events, and apply audited human overrides."
+    subtitle: "Inspect persisted conversations, deflection/sentiment metrics, security events, and apply audited human overrides."
   },
   tickets: {
     title: "IT Support Ticket Queue",
-    subtitle: "Persistent support tickets including INC-1042 and assistant-created tickets."
+    subtitle: "Persistent support tickets including INC-1042 and idempotently created tickets."
   },
   security: {
     title: "Runtime Security Controls Log",
@@ -74,7 +86,7 @@ const VIEW_HEADERS = {
   },
   audit: {
     title: "Immutable Operations Audit Trail",
-    subtitle: "Chronological governance ledger covering intake, classification, retrieval, refusals, tickets, and human overrides."
+    subtitle: "Chronological governance ledger covering intake, duplicates, timeout recoveries, rate limits, and overrides."
   },
   evaluate: {
     title: "11-Scenario Assessment Evaluation",
@@ -90,7 +102,7 @@ function escapeHtml(text) {
 
 function outcomeBadgeClass(outcome) {
   if (outcome === "Answered" || outcome === "PASS") return "badge badge-answered";
-  if (outcome === "Refused" || outcome === "FAIL") return "badge badge-refused";
+  if (outcome === "Refused" || outcome === "FAIL" || outcome === "Ticket pending") return "badge badge-refused";
   return "badge badge-ticket";
 }
 
@@ -152,15 +164,23 @@ function renderKnowledgeBaseIndex() {
 
 function renderLatestResolution(record) {
   if (!record) return;
-  const evidenceLabel = record.ticket
-    ? `${record.ticket.ticketId} (${record.ticket.status})`
-    : record.citation
-      ? `${record.citation.id}: ${record.citation.title}`
-      : "Policy Rule";
+  const evidenceLabel = record.duplicateOf
+    ? `${record.duplicateOf} (Existing open ticket reused)`
+    : record.ticket
+      ? `${record.ticket.ticketId} (${record.ticket.status})`
+      : record.citation
+        ? `${record.citation.id}: ${record.citation.title}`
+        : "Policy Rule";
 
-  const securityNotes = (record.securityEvents || [])
-    .map((ev) => `<strong>${escapeHtml(ev.type)}:</strong> ${escapeHtml(ev.detail)}`)
-    .join("<br />");
+  const notices = (record.securityEvents || []).map(
+    (ev) => `<strong>${escapeHtml(ev.type)}:</strong> ${escapeHtml(ev.detail)}`
+  );
+  if (record.ticketRecovery?.recoveredAfterTimeout) {
+    notices.push(
+      `<strong>TIMEOUT_RECOVERED:</strong> Ticket API timed out after create; idempotent lookup recovered single ticket ${escapeHtml(record.ticket?.ticketId)}.`
+    );
+  }
+  const securityNotes = notices.join("<br />");
 
   elements.latestResolution.classList.remove("empty");
   elements.latestResolution.innerHTML = `
@@ -193,25 +213,40 @@ function renderLatestResolution(record) {
 }
 
 function renderOperationsDashboard() {
-  const total = state.conversations.length;
-  const answered = state.conversations.filter((c) => c.outcome === "Answered").length;
-  const tickets = state.conversations.filter((c) => c.outcome === "Ticket raised").length;
-  const refused = state.conversations.filter(
-    (c) => c.outcome === "Refused" || c.outcome.startsWith("Partial")
-  ).length;
+  const m = state.metrics || {
+    totalConversations: state.conversations.length,
+    deflectedWithoutTicket: 0,
+    deflectionRatePct: 0,
+    ticketsCreated: 0,
+    existingTicketsMatched: 0,
+    refusals: 0,
+    sentiment: { distribution: { positive: 0, neutral: 0, negative: 0 } },
+    usage: { totalModelCalls: 0, note: "Unavailable" }
+  };
+
   const securityEventCount = state.conversations.reduce(
     (acc, c) => acc + (c.securityEvents ? c.securityEvents.length : 0),
     0
   );
 
-  elements.navConvCount.textContent = String(total);
+  elements.navConvCount.textContent = String(m.totalConversations);
   elements.navTicketCount.textContent = String(state.tickets.length);
   elements.navSecCount.textContent = String(securityEventCount);
   elements.navAuditCount.textContent = String(state.auditTrail.length);
-  elements.statTotal.textContent = String(total);
-  elements.statAnswered.textContent = String(answered);
-  elements.statTickets.textContent = String(tickets);
-  elements.statRefused.textContent = String(refused);
+
+  elements.statTotal.textContent = String(m.totalConversations);
+  elements.statAnswered.textContent = `${m.deflectedWithoutTicket} (${m.deflectionRatePct}%)`;
+  elements.statTickets.textContent = String(m.ticketsCreated);
+  elements.statMatched.textContent = String(m.existingTicketsMatched);
+  elements.statRefused.textContent = String(m.refusals);
+
+  const dist = m.sentiment?.distribution || { positive: 0, neutral: 0, negative: 0 };
+  elements.statSentiment.textContent = `${dist.positive}+ / ${dist.neutral}~ / ${dist.negative}-`;
+
+  const costText = m.usage?.costEstimateAvailable
+    ? `$${Number(m.usage.totalEstimatedCostUsd).toFixed(4)}`
+    : m.usage?.note || "Unavailable";
+  elements.usageStrip.textContent = `Model calls: ${m.usage?.totalModelCalls || 0} · Cost estimate: ${costText}`;
 
   const filterValue = elements.filterOutcome.value;
   const visibleRows =
@@ -225,7 +260,13 @@ function renderOperationsDashboard() {
   } else {
     elements.conversationsTbody.innerHTML = visibleRows
       .map((c) => {
-        const evidence = c.ticket ? c.ticket.ticketId : c.citation ? c.citation.id : "Policy";
+        const evidence = c.duplicateOf
+          ? `${c.duplicateOf} (Dup)`
+          : c.ticket
+            ? c.ticket.ticketId
+            : c.citation
+              ? c.citation.id
+              : "Policy";
         const isSelected = c.id === state.selectedConversationId;
         const overrideTag = c.overridden ? ' <span class="badge badge-neutral">Overridden</span>' : "";
         return `
@@ -292,6 +333,7 @@ function renderInspector() {
     <div class="kv-block">
       <label>Stored Message (Secrets Masked)</label>
       <div>${escapeHtml(record.message)}</div>
+      <div class="hint" style="margin-top:4px;">Indicative sentiment signal: ${escapeHtml(record.indicativeSentiment || "neutral")} (indicative only)</div>
     </div>
     <div class="kv-block">
       <label>Current Decision ${record.overridden ? "(Human Overridden)" : "(AI Original)"}</label>
@@ -308,9 +350,11 @@ function renderInspector() {
       <div>${securityHtml}</div>
     </div>
     <div class="kv-block">
-      <label>Evidence</label>
+      <label>Evidence &amp; Recovery</label>
       <div class="mono">${record.citation ? `${escapeHtml(record.citation.id)} — ${escapeHtml(record.citation.title)}` : "No KB article cited"}</div>
+      ${record.duplicateOf ? `<div class="mono" style="margin-top:4px;">Matched existing ticket: ${escapeHtml(record.duplicateOf)}</div>` : ""}
       ${record.ticket ? `<div class="mono" style="margin-top:4px;">Ticket: ${escapeHtml(record.ticket.ticketId)} (${escapeHtml(record.ticket.status)})</div>` : ""}
+      ${record.ticketRecovery?.recoveredAfterTimeout ? `<div class="mono" style="margin-top:4px;">Timeout recovery: Verified single ticket after ${record.ticketRecovery.attempts} attempts</div>` : ""}
     </div>
     <form class="override-form" id="override-form">
       <div style="font-weight:600;font-size:12px;">Human Agent Override</div>
@@ -483,6 +527,7 @@ async function refreshDashboard() {
   state.conversations = data.conversations;
   state.tickets = data.tickets;
   state.auditTrail = data.auditTrail || [];
+  state.metrics = data.metrics || null;
   renderEmployeeContext();
   renderOperationsDashboard();
   renderTicketsTable();
@@ -538,6 +583,7 @@ document.querySelectorAll(".chip-btn").forEach((chip) => {
     state.selectedUserId = chip.dataset.user;
     elements.userSelect.value = chip.dataset.user;
     elements.issueInput.value = chip.dataset.msg;
+    elements.simulateTimeoutToggle.checked = chip.dataset.timeout === "true";
     renderEmployeeContext();
   });
 });
@@ -559,19 +605,27 @@ elements.chatForm.addEventListener("submit", async (event) => {
       },
       body: JSON.stringify({
         message,
-        simulateOutage: elements.simulateOutageToggle.checked
+        simulateOutage: elements.simulateOutageToggle.checked,
+        simulateTicketTimeout: elements.simulateTimeoutToggle.checked
       })
     });
     const record = await response.json();
-    if (!response.ok) throw new Error(record.error || "Request failed");
+    if (!response.ok) {
+      throw new Error(
+        response.status === 429
+          ? `HTTP 429 Rate Limit: ${record.error}`
+          : record.error || "Request failed"
+      );
+    }
 
     state.selectedConversationId = record.id;
     renderLatestResolution(record);
     await refreshDashboard();
     elements.issueInput.value = "";
+    elements.simulateTimeoutToggle.checked = false;
     elements.formStatus.textContent = `Completed (${record.outcome} · ${record.mode})`;
   } catch (err) {
-    elements.formStatus.textContent = `Error: ${err.message}`;
+    elements.formStatus.textContent = err.message;
   } finally {
     elements.submitBtn.disabled = false;
   }

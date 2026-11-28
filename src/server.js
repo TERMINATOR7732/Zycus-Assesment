@@ -6,6 +6,9 @@ import { createPersistentStore } from "./core/store.js";
 import { createTicketService } from "./core/ticketService.js";
 import { createHelpdeskAssistant } from "./core/assistant.js";
 import { getLlmConfigFromEnv } from "./core/llmClient.js";
+import { createRateLimiter } from "./security/rateLimiter.js";
+import { createUsageTracker } from "./core/usageTracker.js";
+import { createTeamsChannelAdapter, createExternalTicketingAdapter } from "./integrations/adapters.js";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -40,14 +43,10 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
-/**
- * Creates the HTTP server with persistent JSON storage, human override APIs,
- * and audit trail endpoints. Accepts optional storePath for isolated testing.
- */
-export function createAppServer({ storePath = null } = {}) {
+export function createAppServer({ storePath = undefined, rateLimitConfig = null, usageLimitConfig = null } = {}) {
   const appData = loadAppData();
   const resolvedStorePath =
-    storePath !== undefined && storePath !== null
+    storePath !== undefined
       ? storePath
       : process.env.HELPDESK_STORE_PATH || path.join(PROJECT_ROOT, "data", "runtime-store.json");
 
@@ -56,13 +55,20 @@ export function createAppServer({ storePath = null } = {}) {
     initialTickets: appData.initialTickets
   });
   const ticketService = createTicketService({ store });
+  const rateLimiter = createRateLimiter(rateLimitConfig || appData.rules.rateLimits);
+  const usageTracker = createUsageTracker(usageLimitConfig || appData.rules.usageLimits);
+  const teamsAdapter = createTeamsChannelAdapter();
+  const externalTicketAdapter = createExternalTicketingAdapter(ticketService);
+
   const assistant = createHelpdeskAssistant({
     categories: appData.categories,
     rules: appData.rules,
     knowledgeBase: appData.knowledgeBase,
     directory: appData.directory,
     ticketService,
-    store
+    store,
+    rateLimiter,
+    usageTracker
   });
 
   const publicDir = path.join(PROJECT_ROOT, "public");
@@ -75,7 +81,7 @@ export function createAppServer({ storePath = null } = {}) {
         const llmConfig = getLlmConfigFromEnv();
         return sendJson(res, 200, {
           status: "ok",
-          level: "L3",
+          level: "L4",
           llmConfigured: llmConfig.configured,
           llmProvider: llmConfig.provider
         });
@@ -90,6 +96,8 @@ export function createAppServer({ storePath = null } = {}) {
           allowedOutcomes: appData.rules.allowedOutcomes || [],
           authorizedOverrideAgents: appData.rules.authorizedOverrideAgents || [],
           confidenceThreshold: appData.rules.confidenceThreshold,
+          rateLimits: appData.rules.rateLimits,
+          usageLimits: appData.rules.usageLimits,
           llmConfigured: llmConfig.configured,
           llmProvider: llmConfig.provider,
           knowledgeBase: appData.knowledgeBase.map((kb) => ({
@@ -97,7 +105,7 @@ export function createAppServer({ storePath = null } = {}) {
             title: kb.title,
             category: kb.category
           })),
-          tickets: ticketService.listTickets()
+          tickets: ticketService.listTickets().map(({ idempotencyKey: _hidden, ...rest }) => rest)
         });
       }
 
@@ -105,8 +113,20 @@ export function createAppServer({ storePath = null } = {}) {
         return sendJson(res, 200, assistant.getDashboardState());
       }
 
+      if (req.method === "GET" && url.pathname === "/api/metrics") {
+        return sendJson(res, 200, assistant.getMetrics());
+      }
+
       if (req.method === "GET" && url.pathname === "/api/audit") {
         return sendJson(res, 200, { auditTrail: assistant.getAuditTrail() });
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/integrations/preview") {
+        const latest = assistant.getDashboardState().conversations[0] || null;
+        return sendJson(res, 200, {
+          channels: [teamsAdapter.adapterName, externalTicketAdapter.adapterName],
+          sampleTeamsCard: latest ? teamsAdapter.formatOutboundCard(latest) : null
+        });
       }
 
       if (req.method === "POST" && url.pathname === "/api/chat") {
@@ -118,7 +138,9 @@ export function createAppServer({ storePath = null } = {}) {
         const result = await assistant.handleMessage({
           userId,
           message: body.message,
-          simulateOutage: Boolean(body.simulateOutage)
+          simulateOutage: Boolean(body.simulateOutage),
+          simulateTicketTimeout: Boolean(body.simulateTicketTimeout),
+          requestId: body.requestId || null
         });
         return sendJson(res, 200, result);
       }
@@ -156,13 +178,28 @@ export function createAppServer({ storePath = null } = {}) {
 
       return sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { error: err.message });
+      return sendJson(res, err.statusCode || 400, {
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {})
+      });
     }
   }
 
   const server = http.createServer(requestHandler);
 
-  return { server, requestHandler, assistant, ticketService, store, appData };
+  return {
+    server,
+    requestHandler,
+    assistant,
+    ticketService,
+    store,
+    rateLimiter,
+    usageTracker,
+    teamsAdapter,
+    externalTicketAdapter,
+    appData
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
